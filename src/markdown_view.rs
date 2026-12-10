@@ -2,15 +2,36 @@
 //! code blocks are framed monospace boxes, tables are grids, links open in
 //! the browser. No webview, no GtkSourceView; just labels and boxes.
 
+use std::cell::RefCell;
+use std::path::Path;
+
 use gtk::{gio, glib, prelude::*};
 use gtk4 as gtk;
 use markdown::mdast::Node;
+
+use crate::file_paths;
+
+thread_local! {
+    /// The cwd of the session being rendered; relative paths resolve
+    /// against it. Set by the window before each render pass.
+    static SESSION_CWD: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Points path resolution at the session's cwd for everything rendered
+/// afterwards (markdown blocks, prompts, tool output).
+pub fn set_session_cwd(cwd: &str) {
+    SESSION_CWD.with(|c| *c.borrow_mut() = Some(cwd.to_string()));
+}
+
+fn session_cwd() -> Option<String> {
+    SESSION_CWD.with(|c| c.borrow().clone())
+}
 
 /// Appends the rendered form of `source` to `container`.
 pub fn render_into(container: &gtk::Box, source: &str) {
     let options = markdown::Options::gfm();
     let Ok(tree) = markdown::to_mdast(source, &options.parse) else {
-        container.append(&paragraph(source));
+        container.append(&paragraph(&autolink(source)));
         return;
     };
     for node in tree.children().map(Vec::as_slice).unwrap_or_default() {
@@ -97,16 +118,34 @@ fn paragraph(markup: &str) -> gtk::Label {
     label
 }
 
-/// Opens activated links in the default browser; only http/https are
-/// allowed, everything else is swallowed without launching anything.
+/// Opens activated links: http/https in the default browser, `hsv-file:`
+/// mentions by revealing the file in the file manager. Anything else is
+/// swallowed without launching anything.
 pub fn connect_links(label: &gtk::Label) {
     label.connect_activate_link(|label, uri| {
+        let window = label.root().and_downcast::<gtk::Window>();
         if uri.starts_with("http://") || uri.starts_with("https://") {
-            let window = label.root().and_downcast::<gtk::Window>();
             gtk::UriLauncher::new(uri).launch(window.as_ref(), None::<&gio::Cancellable>, |_| {});
+        } else if let Some(path) = uri.strip_prefix(FILE_SCHEME) {
+            reveal_in_file_manager(Path::new(path), window.as_ref());
         }
         glib::Propagation::Stop
     });
+}
+
+/// Internal scheme for existing local files; never appears in text.
+const FILE_SCHEME: &str = "hsv-file:";
+
+/// Reveals `path` in Finder/the file manager: files open their containing
+/// folder with the file selected, directories open directly.
+fn reveal_in_file_manager(path: &Path, window: Option<&gtk::Window>) {
+    let file = gio::File::for_path(path);
+    let launcher = gtk::FileLauncher::new(Some(&file));
+    if path.is_dir() {
+        launcher.launch(window, None::<&gio::Cancellable>, |_| {});
+    } else {
+        launcher.open_containing_folder(window, None::<&gio::Cancellable>, |_| {});
+    }
 }
 
 /// Whether `url` is a plain web URL we are willing to open.
@@ -214,11 +253,15 @@ fn link_children(nodes: &[Node]) -> String {
     out
 }
 
-/// Turns bare http/https URLs in plain text into Pango links. Only ever
-/// called on `Text` nodes, so code spans and code blocks stay untouched.
+/// Turns bare http/https URLs and existing local file paths in plain text
+/// into Pango links. Only ever called on `Text` nodes and raw tool output,
+/// so code spans and code blocks stay untouched.
 pub fn autolink(text: &str) -> String {
-    let mut out = String::new();
+    // Merge URL and file-path candidates into one left-to-right scan so
+    // neither kind can swallow the other (e.g. paths inside URLs).
+    let mut spans: Vec<(usize, usize, String)> = Vec::new();
     let mut rest = text;
+    let mut base = 0;
     while let Some(pos) = find_url_start(rest) {
         // Skip matches glued to a word, e.g. "xhttps://".
         let boundary = rest[..pos]
@@ -227,17 +270,43 @@ pub fn autolink(text: &str) -> String {
             .is_none_or(|c| !c.is_alphanumeric());
         let end = url_end(&rest[pos..]);
         if boundary && end > 0 {
-            out.push_str(&escape(&rest[..pos]));
             let url = &rest[pos..pos + end];
-            out.push_str(&format!("<a href=\"{0}\">{0}</a>", escape(url)));
+            spans.push((base + pos, base + pos + end, format!("<a href=\"{0}\">{0}</a>", escape(url))));
+            base += pos + end;
             rest = &rest[pos + end..];
         } else {
-            let skip = pos + 4;
-            out.push_str(&escape(&rest[..skip]));
-            rest = &rest[skip..];
+            base += pos + 4;
+            rest = &rest[pos + 4..];
         }
     }
-    out.push_str(&escape(rest));
+    if let Some(cwd) = session_cwd() {
+        for m in file_paths::mentions(text, Path::new(&cwd)) {
+            spans.push((
+                m.start,
+                m.end,
+                format!(
+                    "<a href=\"{}{}\">{}</a>",
+                    FILE_SCHEME,
+                    escape(&m.resolved.to_string_lossy()),
+                    escape(&text[m.start..m.end])
+                ),
+            ));
+        }
+    }
+    // Stable sort: on a tie the URL span (pushed first) wins.
+    spans.sort_by_key(|&(start, ..)| start);
+    let mut out = String::new();
+    let mut cursor = 0;
+    for (start, end, markup) in spans {
+        // Overlaps lose to the earlier span (URLs come first on ties).
+        if start < cursor {
+            continue;
+        }
+        out.push_str(&escape(&text[cursor..start]));
+        out.push_str(&markup);
+        cursor = end;
+    }
+    out.push_str(&escape(&text[cursor..]));
     out
 }
 
@@ -345,6 +414,28 @@ mod tests {
             markup,
             "<tt>https://x.y</tt> and <a href=\"https://x.y\">https://x.y</a>"
         );
+    }
+
+    #[test]
+    fn autolink_links_existing_paths_and_keeps_missing_ones_plain() {
+        let dir = std::env::temp_dir().join(format!("hsv-md-paths-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/foo.rs"), "fn main() {}").unwrap();
+        set_session_cwd(&dir.to_string_lossy());
+        let resolved = dir.join("src/foo.rs");
+        let href = escape(&resolved.to_string_lossy());
+        assert_eq!(
+            autolink("fixed src/foo.rs:42 today"),
+            format!("fixed <a href=\"hsv-file:{href}\">src/foo.rs:42</a> today")
+        );
+        assert_eq!(autolink("src/missing.rs stays plain"), "src/missing.rs stays plain");
+        // URLs win over path-looking tails.
+        assert_eq!(
+            autolink("https://x.y/src/foo.rs"),
+            "<a href=\"https://x.y/src/foo.rs\">https://x.y/src/foo.rs</a>"
+        );
+        SESSION_CWD.with(|c| *c.borrow_mut() = None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

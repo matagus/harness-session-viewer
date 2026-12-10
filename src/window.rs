@@ -482,6 +482,9 @@ impl Ui {
         let state = self.state.borrow();
         let Some(index) = state.current else { return };
         let session = &state.all[index];
+        // Relative file paths in replies and tool output resolve against
+        // the session's cwd, not the app's.
+        markdown_view::set_session_cwd(&session.cwd);
         while let Some(child) = self.reader.first_child() {
             self.reader.remove(&child);
         }
@@ -795,7 +798,7 @@ fn output_widget(output: &str, is_error: bool) -> gtk::Widget {
         let more2 = more.clone();
         let full = output.to_string();
         more.connect_clicked(move |_| {
-            label2.set_label(&full);
+            label2.set_label(&markdown_view::autolink(&full));
             more2.set_visible(false);
         });
     }
