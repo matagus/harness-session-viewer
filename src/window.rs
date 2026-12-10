@@ -649,9 +649,7 @@ impl Ui {
                             .cloned()
                             .collect(),
                     };
-                    if shown.calls.is_empty()
-                        || (filters.errors_only && shown.failures() == 0)
-                    {
+                    if shown.calls.is_empty() || (filters.errors_only && shown.failures() == 0) {
                         continue;
                     }
                     run_widget(&shown)

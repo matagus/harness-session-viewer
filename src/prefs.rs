@@ -40,8 +40,7 @@ fn dir() -> Option<PathBuf> {
     if let Some(base) = std::env::var_os("XDG_CONFIG_HOME") {
         return Some(PathBuf::from(base).join("harness-session-viewer"));
     }
-    std::env::var_os("HOME")
-        .map(|h| PathBuf::from(h).join(".config/harness-session-viewer"))
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/harness-session-viewer"))
 }
 
 /// Reads the saved filters, or the defaults when nothing is saved yet.

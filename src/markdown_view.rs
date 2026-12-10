@@ -311,7 +311,11 @@ pub fn autolink(text: &str) -> String {
         let end = url_end(&rest[pos..]);
         if boundary && end > 0 {
             let url = &rest[pos..pos + end];
-            spans.push((base + pos, base + pos + end, format!("<a href=\"{0}\">{0}</a>", escape(url))));
+            spans.push((
+                base + pos,
+                base + pos + end,
+                format!("<a href=\"{0}\">{0}</a>", escape(url)),
+            ));
             base += pos + end;
             rest = &rest[pos + end..];
         } else {
@@ -455,9 +459,12 @@ mod tests {
         let href = escape(&dir.join("src/foo.rs").to_string_lossy());
         let link = format!("<tt><a href=\"hsv-file:{href}\">{{}}</a></tt>");
         for code in ["src/foo.rs", "src/foo.rs:42", "src/foo.rs::main"] {
-            let tree = markdown::to_mdast(&format!("`{code}`"), &markdown::Options::gfm().parse).unwrap();
+            let tree =
+                markdown::to_mdast(&format!("`{code}`"), &markdown::Options::gfm().parse).unwrap();
             let Node::Root(root) = tree else { panic!() };
-            let Node::Paragraph(p) = &root.children[0] else { panic!() };
+            let Node::Paragraph(p) = &root.children[0] else {
+                panic!()
+            };
             assert_eq!(inline_children(&p.children), link.replace("{}", code));
         }
         // Missing paths and mixed content stay plain code.
@@ -479,7 +486,10 @@ mod tests {
             autolink("fixed src/foo.rs:42 today"),
             format!("fixed <a href=\"hsv-file:{href}\">src/foo.rs:42</a> today")
         );
-        assert_eq!(autolink("src/missing.rs stays plain"), "src/missing.rs stays plain");
+        assert_eq!(
+            autolink("src/missing.rs stays plain"),
+            "src/missing.rs stays plain"
+        );
         // URLs win over path-looking tails.
         assert_eq!(
             autolink("https://x.y/src/foo.rs"),

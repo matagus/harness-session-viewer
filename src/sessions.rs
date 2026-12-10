@@ -34,7 +34,8 @@ impl Session {
     /// Whether every whitespace-separated needle occurs in the conversation.
     pub fn matches(&self, query: &str) -> bool {
         let q = query.to_lowercase();
-        q.split_whitespace().all(|word| self.haystack.contains(word))
+        q.split_whitespace()
+            .all(|word| self.haystack.contains(word))
     }
 
     /// The model's final answers, one per turn, in order, as raw markdown.
@@ -44,7 +45,10 @@ impl Session {
         self.events
             .iter()
             .filter_map(|event| match event {
-                Event::Text { text, final_answer: true } => Some(text.clone()),
+                Event::Text {
+                    text,
+                    final_answer: true,
+                } => Some(text.clone()),
                 _ => None,
             })
             .collect()
@@ -95,10 +99,9 @@ fn push_message_events(events: &mut Vec<Event>, message: &Message) {
     match message.role.as_str() {
         "user" => {
             let images = match &message.content {
-                Content::Blocks(blocks) => blocks
-                    .iter()
-                    .filter(|b| matches!(b, Block::Image))
-                    .count(),
+                Content::Blocks(blocks) => {
+                    blocks.iter().filter(|b| matches!(b, Block::Image)).count()
+                }
                 _ => 0,
             };
             events.push(Event::Prompt {
@@ -136,8 +139,7 @@ fn push_message_events(events: &mut Vec<Event>, message: &Message) {
                         id: id.clone(),
                         name: name.clone(),
                         key_arg: key_argument(arguments),
-                        args_json: serde_json::to_string_pretty(arguments)
-                            .unwrap_or_default(),
+                        args_json: serde_json::to_string_pretty(arguments).unwrap_or_default(),
                         timestamp: message.timestamp,
                     })),
                     _ => {}
@@ -514,7 +516,9 @@ mod tests {
             .collect();
         assert_eq!(
             kinds,
-            ["prompt", "thinking", "text", "call", "result", "text", "prompt", "text"]
+            [
+                "prompt", "thinking", "text", "call", "result", "text", "prompt", "text"
+            ]
         );
     }
     #[test]
@@ -524,7 +528,10 @@ mod tests {
         let finals: Vec<&str> = events
             .iter()
             .filter_map(|e| match e {
-                Event::Text { text, final_answer: true } => Some(text.as_str()),
+                Event::Text {
+                    text,
+                    final_answer: true,
+                } => Some(text.as_str()),
                 _ => None,
             })
             .collect();
@@ -549,23 +556,39 @@ mod tests {
         let Some(Event::Call(call)) = events.get(1) else {
             panic!("expected a call, got {:?}", events.get(1));
         };
-        assert_eq!((call.id.as_str(), call.name.as_str(), call.key_arg.as_str()), ("c1", "bash", "cargo test"));
+        assert_eq!(
+            (call.id.as_str(), call.name.as_str(), call.key_arg.as_str()),
+            ("c1", "bash", "cargo test")
+        );
         assert_eq!(call.timestamp, 100);
-        let Some(Event::ToolResult { call_id, output, is_error, timestamp }) = events.get(2) else {
+        let Some(Event::ToolResult {
+            call_id,
+            output,
+            is_error,
+            timestamp,
+        }) = events.get(2)
+        else {
             panic!("expected a result");
         };
-        assert_eq!((call_id.as_str(), output.as_str(), *is_error, *timestamp), ("c1", "boom", true, 900));
+        assert_eq!(
+            (call_id.as_str(), output.as_str(), *is_error, *timestamp),
+            ("c1", "boom", true, 900)
+        );
     }
     #[test]
     fn title_skips_leading_file_paths() {
         // Unescaped path with spaces: only the leading `/…` token is dropped.
         assert_eq!(
-            first_line("/Users/me/Desktop/Screenshot 2026-12-10 at 8.40.29 AM.png take a look at this"),
+            first_line(
+                "/Users/me/Desktop/Screenshot 2026-12-10 at 8.40.29 AM.png take a look at this"
+            ),
             "2026-12-10 at 8.40.29 AM.png take a look at this"
         );
         // Shell-escaped path with spaces, then the real prompt.
         assert_eq!(
-            first_line(r"/Users/me/Desktop/Screenshot\ 2026-12-10\ at\ 8.40.29\ AM.png why is this broken?"),
+            first_line(
+                r"/Users/me/Desktop/Screenshot\ 2026-12-10\ at\ 8.40.29\ AM.png why is this broken?"
+            ),
             "why is this broken?"
         );
         // Quoted path with spaces.
@@ -573,13 +596,22 @@ mod tests {
             first_line("\"/Users/me/Desktop/Screenshot 2026.png\" why is this broken?"),
             "why is this broken?"
         );
-        assert_eq!(first_line("~/notes.md ./a.rs summarize these"), "summarize these");
+        assert_eq!(
+            first_line("~/notes.md ./a.rs summarize these"),
+            "summarize these"
+        );
         // Path on its own line: fall through to the next line.
-        assert_eq!(first_line("/tmp/data.csv\nwhat does this contain?"), "what does this contain?");
+        assert_eq!(
+            first_line("/tmp/data.csv\nwhat does this contain?"),
+            "what does this contain?"
+        );
         // Nothing but a path: keep it rather than showing "(empty)".
         assert_eq!(first_line("/tmp/data.csv"), "/tmp/data.csv");
         // Ordinary prompts are untouched, including ones mentioning paths later.
-        assert_eq!(first_line("Fix the bug in /tmp/x.rs"), "Fix the bug in /tmp/x.rs");
+        assert_eq!(
+            first_line("Fix the bug in /tmp/x.rs"),
+            "Fix the bug in /tmp/x.rs"
+        );
         assert_eq!(first_line("Fix the bug"), "Fix the bug");
     }
 
@@ -590,7 +622,10 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(entry, Entry::Message { .. }));
-        assert!(matches!(parse_line("{\"type\":\"custom\"}").unwrap(), Entry::Other));
+        assert!(matches!(
+            parse_line("{\"type\":\"custom\"}").unwrap(),
+            Entry::Other
+        ));
         assert!(parse_line("not json").is_none());
     }
 }

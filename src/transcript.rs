@@ -58,10 +58,18 @@ impl Run {
 /// One renderable piece of the transcript, in order.
 #[derive(Debug, Clone)]
 pub enum Item {
-    Prompt { text: String, images: usize },
-    Thinking { text: String },
+    Prompt {
+        text: String,
+        images: usize,
+    },
+    Thinking {
+        text: String,
+    },
     /// Assistant prose; `final_answer` texts are what the Answers view shows.
-    Text { text: String, final_answer: bool },
+    Text {
+        text: String,
+        final_answer: bool,
+    },
     Run(Run),
 }
 
@@ -210,7 +218,10 @@ mod tests {
             result("a", "file", false, 0),
             call("b", "bash", 0),
             result("b", "ok", false, 0),
-            Event::Text { text: "done".into(), final_answer: true },
+            Event::Text {
+                text: "done".into(),
+                final_answer: true,
+            },
             call("c", "edit", 0),
         ];
         let items = items(&events);
@@ -221,9 +232,16 @@ mod tests {
 
     #[test]
     fn results_pair_by_id_and_measure_duration() {
-        let events = [call("a", "bash", 100), call("b", "read", 200), result("b", "text", false, 900), result("a", "boom", true, 500)];
+        let events = [
+            call("a", "bash", 100),
+            call("b", "read", 200),
+            result("b", "text", false, 900),
+            result("a", "boom", true, 500),
+        ];
         let items = items(&events);
-        let Item::Run(run) = &items[0] else { panic!("expected a run") };
+        let Item::Run(run) = &items[0] else {
+            panic!("expected a run")
+        };
         assert_eq!(run.calls[0].output, "boom");
         assert!(run.calls[0].is_error);
         assert_eq!(run.calls[0].duration_ms, Some(400));
@@ -233,9 +251,15 @@ mod tests {
 
     #[test]
     fn missing_ids_fall_back_to_the_oldest_unanswered_call() {
-        let events = [call("", "bash", 0), call("", "read", 0), result("", "first", false, 0)];
+        let events = [
+            call("", "bash", 0),
+            call("", "read", 0),
+            result("", "first", false, 0),
+        ];
         let items = items(&events);
-        let Item::Run(run) = &items[0] else { panic!("expected a run") };
+        let Item::Run(run) = &items[0] else {
+            panic!("expected a run")
+        };
         assert_eq!(run.calls[0].output, "first");
         assert!(run.calls[1].output.is_empty());
     }
@@ -244,19 +268,28 @@ mod tests {
     fn summaries_count_failures_and_skip_unknown_durations() {
         let events = [call("a", "bash", 0), result("a", "x", true, 0)];
         let items = items(&events);
-        let Item::Run(run) = &items[0] else { panic!("expected a run") };
+        let Item::Run(run) = &items[0] else {
+            panic!("expected a run")
+        };
         assert_eq!(run.summary(), "Ran 1 tool · 1 failed");
     }
 
     #[test]
     fn tool_names_are_distinct_and_sorted() {
-        let events = [call("a", "read", 0), call("b", "bash", 0), call("c", "read", 0)];
+        let events = [
+            call("a", "read", 0),
+            call("b", "bash", 0),
+            call("c", "read", 0),
+        ];
         assert_eq!(tool_names(&items(&events)), ["bash", "read"]);
     }
 
     #[test]
     fn long_output_is_previewed_with_a_hidden_line_count() {
-        let long = (1..=30).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let long = (1..=30)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         let (preview, hidden) = output_preview(&long);
         assert_eq!(hidden, 30 - OUTPUT_PREVIEW_LINES);
         assert!(preview.starts_with("line 1\n"));

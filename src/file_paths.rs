@@ -40,7 +40,11 @@ pub fn mentions(text: &str, cwd: &Path) -> Vec<FileMention> {
                 && let Some(resolved) = resolve(path_part, cwd)
                 && resolved.exists()
             {
-                out.push(FileMention { start: i, end: i + end, resolved });
+                out.push(FileMention {
+                    start: i,
+                    end: i + end,
+                    resolved,
+                });
                 i += end;
                 continue;
             }
@@ -151,7 +155,10 @@ mod tests {
         let dir = fixture();
         let found = mentions("see src/foo.rs:42:7 now", &dir);
         assert_eq!(found.len(), 1);
-        assert_eq!(&"see src/foo.rs:42:7 now"[found[0].start..found[0].end], "src/foo.rs:42:7");
+        assert_eq!(
+            &"see src/foo.rs:42:7 now"[found[0].start..found[0].end],
+            "src/foo.rs:42:7"
+        );
         assert_eq!(found[0].resolved, dir.join("src/foo.rs"));
         // The app cwd is irrelevant: another cwd finds nothing.
         assert!(mentions("see src/foo.rs now", Path::new("/nonexistent-hsv")).is_empty());
