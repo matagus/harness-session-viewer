@@ -10,6 +10,7 @@ use adw::prelude::*;
 /// The window, and what it is showing.
 pub struct Shell {
     /// The window. It is created here and never replaced.
+    #[allow(dead_code)] // kept so the shell owns the window for its lifetime
     pub window: adw::ApplicationWindow,
 }
 
