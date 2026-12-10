@@ -49,6 +49,7 @@ const CSS: &str = "
   color: @accent_fg_color;
 }
 .filter-chip:checked:hover { background: mix(@accent_bg_color, white, 0.1); }
+.run-fold > title { color: alpha(currentColor, 0.65); }
 ";
 
 /// Mutable data behind the widgets.
@@ -336,7 +337,7 @@ fn build_chips(
     pop_box.append(&tool_checks);
     let popover = gtk::Popover::builder().child(&pop_box).build();
     let advanced = gtk::MenuButton::builder()
-        .icon_name("funnel-symbolic")
+        .icon_name("view-more-symbolic")
         .tooltip_text("Advanced filters")
         .css_classes(["flat"])
         .popover(&popover)
@@ -546,9 +547,9 @@ impl Ui {
                     markdown_view::render_into(&block, text);
                     block.upcast()
                 }
-                // Hidden tools still leave their one-line fold behind;
-                // errors are pinned by run_widget regardless.
-                Item::Run(run) => {
+                // With Tools off the whole run disappears; otherwise hidden
+                // tools still leave their fold, and errors stay pinned.
+                Item::Run(run) if filters.tools => {
                     let visible: Vec<&transcript::Call> = run
                         .calls
                         .iter()
