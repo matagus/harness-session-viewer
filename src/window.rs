@@ -122,7 +122,13 @@ fn install_css() {
 /// The sidebar: search, project filter, session list.
 fn build_sidebar(
     projects: &[String],
-) -> (adw::ToolbarView, gtk::SearchEntry, gtk::DropDown, gtk::ListBox, gtk::ListBox) {
+) -> (
+    adw::ToolbarView,
+    gtk::SearchEntry,
+    gtk::DropDown,
+    gtk::ListBox,
+    gtk::ListBox,
+) {
     // Search on top, project filter under it, then the list.
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search conversations")
@@ -131,9 +137,8 @@ fn build_sidebar(
     let mut items = vec!["All projects".to_string()];
     items.extend(projects.iter().cloned());
 
-    let project_filter = gtk::DropDown::from_strings(
-        &items.iter().map(String::as_str).collect::<Vec<_>>(),
-    );
+    let project_filter =
+        gtk::DropDown::from_strings(&items.iter().map(String::as_str).collect::<Vec<_>>());
     let controls = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -428,39 +433,48 @@ impl Ui {
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
         let ui = self.weak_self.borrow().clone();
-        let window = self.split.root().and_then(|r| r.downcast::<gtk::Window>().ok());
-        dialog.choose(window.clone().as_ref(), None::<&gio::Cancellable>, move |response| {
-            if response != "delete" {
-                return;
-            }
-            let Some(ui) = ui.and_then(|w| w.upgrade()) else { return };
-            let session = {
-                let state = ui.state.borrow();
-                state.all.iter().find(|s| s.path == path).cloned()
-            };
-            let Some(session) = session else { return };
-            if let Err(err) = sessions::delete(&session) {
-                let fail = adw::AlertDialog::builder()
-                    .heading("Could not delete the session")
-                    .body(err.to_string())
-                    .build();
-                fail.add_response("ok", "OK");
-                fail.choose(window.as_ref(), None::<&gio::Cancellable>, |_| {});
-                return;
-            }
-            {
-                let mut state = ui.state.borrow_mut();
-                let pos = state.all.iter().position(|s| s.path == path).unwrap();
-                state.all.remove(pos);
-                state.current = None;
-                for i in state.shown.iter_mut() {
-                    if *i > pos {
-                        *i -= 1;
+        let window = self
+            .split
+            .root()
+            .and_then(|r| r.downcast::<gtk::Window>().ok());
+        dialog.choose(
+            window.clone().as_ref(),
+            None::<&gio::Cancellable>,
+            move |response| {
+                if response != "delete" {
+                    return;
+                }
+                let Some(ui) = ui.and_then(|w| w.upgrade()) else {
+                    return;
+                };
+                let session = {
+                    let state = ui.state.borrow();
+                    state.all.iter().find(|s| s.path == path).cloned()
+                };
+                let Some(session) = session else { return };
+                if let Err(err) = sessions::delete(&session) {
+                    let fail = adw::AlertDialog::builder()
+                        .heading("Could not delete the session")
+                        .body(err.to_string())
+                        .build();
+                    fail.add_response("ok", "OK");
+                    fail.choose(window.as_ref(), None::<&gio::Cancellable>, |_| {});
+                    return;
+                }
+                {
+                    let mut state = ui.state.borrow_mut();
+                    let pos = state.all.iter().position(|s| s.path == path).unwrap();
+                    state.all.remove(pos);
+                    state.current = None;
+                    for i in state.shown.iter_mut() {
+                        if *i > pos {
+                            *i -= 1;
+                        }
                     }
                 }
-            }
-            ui.refresh_list();
-        });
+                ui.refresh_list();
+            },
+        );
     }
 
     /// Fills the reader from the current session and view mode.
@@ -629,7 +643,9 @@ impl Ui {
                         .iter()
                         .filter(|c| !filters.hidden_tools.contains(&c.call.name))
                         .collect();
-                    if visible.is_empty() || (filters.errors_only && !visible.iter().any(|c| c.is_error)) {
+                    if visible.is_empty()
+                        || (filters.errors_only && !visible.iter().any(|c| c.is_error))
+                    {
                         continue;
                     }
                     run_widget(&visible, filters.tools)
@@ -663,16 +679,20 @@ fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
         .build();
     let mut label = format!("You · {}", transcript::first_line(text));
     if images > 0 {
-        label.push_str(&format!(" · {images} image{}", if images == 1 { "" } else { "s" }));
+        label.push_str(&format!(
+            " · {images} image{}",
+            if images == 1 { "" } else { "s" }
+        ));
     }
-    block.append(
-        &gtk::Label::builder()
-            .label(label)
-            .xalign(0.0)
-            .wrap(true)
-            .css_classes(["heading"])
-            .build(),
-    );
+    let heading = gtk::Label::builder()
+        .label(markdown_view::autolink(&label))
+        .use_markup(true)
+        .xalign(0.0)
+        .wrap(true)
+        .css_classes(["heading"])
+        .build();
+    markdown_view::connect_links(&heading);
+    block.append(&heading);
     block.upcast()
 }
 
@@ -682,13 +702,9 @@ fn thinking_widget(text: &str) -> gtk::Widget {
         .label("💭 Thinking")
         .css_classes(["dim-label", "thinking-fold"])
         .build();
-    let body = gtk::Label::builder()
-        .label(text)
-        .xalign(0.0)
-        .wrap(true)
-        .selectable(true)
-        .css_classes(["dim-label"])
-        .build();
+    let body = mono_label(text);
+    body.remove_css_class("monospace");
+    body.add_css_class("dim-label");
     expander.set_child(Some(&body));
     expander.upcast()
 }
@@ -808,14 +824,18 @@ fn error_row(call: &transcript::Call) -> gtk::Widget {
 }
 
 /// Monospace, selectable, wrapping text for arguments and tool output.
+/// Bare http/https URLs become clickable links.
 fn mono_label(text: &str) -> gtk::Label {
-    gtk::Label::builder()
-        .label(text)
+    let label = gtk::Label::builder()
+        .label(markdown_view::autolink(text))
+        .use_markup(true)
         .xalign(0.0)
         .wrap(true)
         .selectable(true)
         .css_classes(["monospace", "caption"])
-        .build()
+        .build();
+    markdown_view::connect_links(&label);
+    label
 }
 
 /// One sidebar row: first prompt, then date and project basename.
@@ -889,7 +909,8 @@ fn connect_signals(ui: &Rc<Ui>) {
     ui.split.insert_action_group("session", Some(&actions));
     {
         let ui2 = ui.clone();
-        ui.search.connect_search_changed(move |_| ui2.refresh_list());
+        ui.search
+            .connect_search_changed(move |_| ui2.refresh_list());
     }
     {
         let ui2 = ui.clone();
@@ -898,7 +919,8 @@ fn connect_signals(ui: &Rc<Ui>) {
     }
     {
         let ui2 = ui.clone();
-        ui.mode.connect_active_name_notify(move |_| ui2.render_reader());
+        ui.mode
+            .connect_active_name_notify(move |_| ui2.render_reader());
     }
     {
         let ui2 = ui.clone();
