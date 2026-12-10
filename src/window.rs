@@ -163,9 +163,12 @@ fn build_sidebar(
         .css_classes(["navigation-sidebar"])
         .selection_mode(gtk::SelectionMode::None)
         .build();
+    // Hidden until a session fills it; otherwise its vexpand would steal
+    // half the sidebar height from the session list.
     let jump_scroll = gtk::ScrolledWindow::builder()
         .child(&jumps)
         .vexpand(true)
+        .visible(false)
         .build();
     sidebar_box.append(&jump_scroll);
     let sidebar_header = adw::HeaderBar::new();
@@ -507,6 +510,9 @@ impl Ui {
             self.jumps.remove(&child);
         }
         self.jump_targets.borrow_mut().clear();
+        if let Some(scroll) = self.jumps.parent() {
+            scroll.set_visible(false);
+        }
     }
 
     /// Adds one prompt to the jump list; activating scrolls it into view.
@@ -524,6 +530,9 @@ impl Ui {
             .margin_end(6)
             .build();
         self.jumps.append(&row);
+        if let Some(scroll) = self.jumps.parent() {
+            scroll.set_visible(true);
+        }
         self.jump_targets.borrow_mut().push(target.clone());
     }
 
