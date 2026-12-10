@@ -215,7 +215,7 @@ fn inline_children(nodes: &[Node]) -> String {
 fn inline(node: &Node) -> String {
     match node {
         Node::Text(t) => autolink(&t.value),
-        Node::InlineCode(c) => format!("<tt>{}</tt>", escape(&c.value)),
+        Node::InlineCode(c) => format!("<tt>{}</tt>", code_span(&c.value)),
         Node::Strong(s) => format!("<b>{}</b>", inline_children(&s.children)),
         Node::Emphasis(e) => format!("<i>{}</i>", inline_children(&e.children)),
         Node::Delete(d) => format!("<s>{}</s>", inline_children(&d.children)),
@@ -238,6 +238,28 @@ fn inline(node: &Node) -> String {
 
 fn escape(text: &str) -> String {
     gtk::glib::markup_escape_text(text).to_string()
+}
+
+/// Code spans keep their monospace look, but a span that is exactly one
+/// existing file path (optionally with `:line[:col]` or a `::item` tail)
+/// becomes a link — models write paths in backticks constantly. Anything
+/// else, including URLs, stays plain code.
+fn code_span(code: &str) -> String {
+    if let Some(cwd) = session_cwd() {
+        let token = code.trim();
+        // `src/sessions.rs::replies()` → check `src/sessions.rs` only.
+        let path_part = token.split("::").next().unwrap_or(token);
+        let mentions = file_paths::mentions(path_part, Path::new(&cwd));
+        if mentions.len() == 1 && mentions[0].start == 0 && mentions[0].end == path_part.len() {
+            return format!(
+                "<a href=\"{}{}\">{}</a>",
+                FILE_SCHEME,
+                escape(&mentions[0].resolved.to_string_lossy()),
+                escape(code)
+            );
+        }
+    }
+    escape(code)
 }
 
 /// Link labels: styled like other inlines but never autolinked again,
@@ -414,6 +436,27 @@ mod tests {
             markup,
             "<tt>https://x.y</tt> and <a href=\"https://x.y\">https://x.y</a>"
         );
+    }
+
+    #[test]
+    fn code_spans_that_are_exactly_one_existing_path_become_links() {
+        let dir = std::env::temp_dir().join(format!("hsv-md-code-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/foo.rs"), "fn main() {}").unwrap();
+        set_session_cwd(&dir.to_string_lossy());
+        let href = escape(&dir.join("src/foo.rs").to_string_lossy());
+        let link = format!("<tt><a href=\"hsv-file:{href}\">{{}}</a></tt>");
+        for code in ["src/foo.rs", "src/foo.rs:42", "src/foo.rs::main"] {
+            let tree = markdown::to_mdast(&format!("`{code}`"), &markdown::Options::gfm().parse).unwrap();
+            let Node::Root(root) = tree else { panic!() };
+            let Node::Paragraph(p) = &root.children[0] else { panic!() };
+            assert_eq!(inline_children(&p.children), link.replace("{}", code));
+        }
+        // Missing paths and mixed content stay plain code.
+        assert_eq!(code_span("src/missing.rs"), "src/missing.rs");
+        assert_eq!(code_span("cat src/foo.rs"), "cat src/foo.rs");
+        SESSION_CWD.with(|c| *c.borrow_mut() = None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
