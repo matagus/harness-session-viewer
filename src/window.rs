@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk4 as gtk;
+use gtk4::gio;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
@@ -83,6 +84,7 @@ struct Ui {
     jump_targets: RefCell<Vec<gtk::Widget>>,
     errors_only: gtk::CheckButton,
     tool_checks: gtk::Box,
+    session_menu: gtk::MenuButton,
     /// Set once the window exists, so renders can wire new checkboxes.
     weak_self: RefCell<Option<std::rc::Weak<Ui>>>,
 }
@@ -221,6 +223,19 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
     content_header.set_title_widget(Some(&title));
     content_header.pack_end(&mode);
 
+    // Per-session actions, at the far right of the header.
+    let delete_item = gio::MenuItem::new(Some("Delete session…"), Some("session.delete"));
+    let menu = gio::Menu::new();
+    menu.append_item(&delete_item);
+    let session_menu = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text("Session actions")
+        .css_classes(["flat"])
+        .menu_model(&menu)
+        .sensitive(false)
+        .build();
+    content_header.pack_end(&session_menu);
+
     let filters = prefs::load();
     let (chips, chip_buttons, fold_all, errors_only, tool_checks) = build_chips(filters.clone());
     let content_toolbar = adw::ToolbarView::new();
@@ -261,6 +276,7 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
         jump_targets: RefCell::new(Vec::new()),
         errors_only,
         tool_checks,
+        session_menu,
         weak_self: RefCell::new(None),
     }
 }
@@ -337,9 +353,9 @@ fn build_chips(
     pop_box.append(&tool_checks);
     let popover = gtk::Popover::builder().child(&pop_box).build();
     let advanced = gtk::MenuButton::builder()
-        .icon_name("view-more-symbolic")
+        .label("Filters")
         .tooltip_text("Advanced filters")
-        .css_classes(["flat"])
+        .css_classes(["flat", "caption"])
         .popover(&popover)
         .build();
     chips.append(&advanced);
@@ -381,12 +397,70 @@ impl Ui {
         drop(state);
         self.content_stack.set_visible_child_name("empty");
         self.title.set_subtitle("");
+        self.session_menu.set_sensitive(false);
     }
 
     /// Shows the replies of `index` (into `all`) in the reader.
     fn show_session(&self, index: usize) {
         self.state.borrow_mut().current = Some(index);
+        self.session_menu.set_sensitive(true);
         self.render_reader();
+    }
+
+    /// Asks before deleting the current session's file; on yes, removes it
+    /// from disk and from the list. Indices into `all` shift down after it.
+    fn confirm_delete(&self) {
+        let (path, title) = {
+            let state = self.state.borrow();
+            let Some(index) = state.current else { return };
+            let s = &state.all[index];
+            (s.path.clone(), s.title.clone())
+        };
+        let dialog = adw::AlertDialog::builder()
+            .heading("Delete this session?")
+            .body(format!(
+                "“{title}” will be permanently removed from disk. This cannot be undone."
+            ))
+            .build();
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("delete", "Delete");
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let ui = self.weak_self.borrow().clone();
+        let window = self.split.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+        dialog.choose(window.clone().as_ref(), None::<&gio::Cancellable>, move |response| {
+            if response != "delete" {
+                return;
+            }
+            let Some(ui) = ui.and_then(|w| w.upgrade()) else { return };
+            let session = {
+                let state = ui.state.borrow();
+                state.all.iter().find(|s| s.path == path).cloned()
+            };
+            let Some(session) = session else { return };
+            if let Err(err) = sessions::delete(&session) {
+                let fail = adw::AlertDialog::builder()
+                    .heading("Could not delete the session")
+                    .body(err.to_string())
+                    .build();
+                fail.add_response("ok", "OK");
+                fail.choose(window.as_ref(), None::<&gio::Cancellable>, |_| {});
+                return;
+            }
+            {
+                let mut state = ui.state.borrow_mut();
+                let pos = state.all.iter().position(|s| s.path == path).unwrap();
+                state.all.remove(pos);
+                state.current = None;
+                for i in state.shown.iter_mut() {
+                    if *i > pos {
+                        *i -= 1;
+                    }
+                }
+            }
+            ui.refresh_list();
+        });
     }
 
     /// Fills the reader from the current session and view mode.
@@ -805,6 +879,14 @@ fn connect_tool_checks(ui: &Rc<Ui>) {
 }
 
 fn connect_signals(ui: &Rc<Ui>) {
+    let actions = gio::SimpleActionGroup::new();
+    let delete = gio::SimpleAction::new("delete", None);
+    {
+        let ui2 = ui.clone();
+        delete.connect_activate(move |_, _| ui2.confirm_delete());
+    }
+    actions.add_action(&delete);
+    ui.split.insert_action_group("session", Some(&actions));
     {
         let ui2 = ui.clone();
         ui.search.connect_search_changed(move |_| ui2.refresh_list());

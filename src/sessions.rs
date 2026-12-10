@@ -368,6 +368,12 @@ pub fn scan(root: &Path) -> Vec<Session> {
     sessions
 }
 
+/// Deletes a session's file from disk. The in-memory list is the caller's
+/// problem; this only touches the store.
+pub fn delete(session: &Session) -> std::io::Result<()> {
+    fs::remove_file(&session.path)
+}
+
 /// Distinct project directories, sorted, for the filter dropdown.
 pub fn projects(sessions: &[Session]) -> Vec<String> {
     let mut cwds: Vec<String> = sessions.iter().map(|s| s.cwd.clone()).collect();
