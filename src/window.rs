@@ -36,6 +36,19 @@ const CSS: &str = "
   border-radius: 8px;
   padding: 8px 10px;
 }
+.filter-chip {
+  min-height: 0;
+  padding: 3px 12px;
+  border-radius: 9999px;
+  background: alpha(currentColor, 0.08);
+  font-weight: 500;
+}
+.filter-chip:hover { background: alpha(currentColor, 0.13); }
+.filter-chip:checked {
+  background: @accent_bg_color;
+  color: @accent_fg_color;
+}
+.filter-chip:checked:hover { background: mix(@accent_bg_color, white, 0.1); }
 ";
 
 /// Mutable data behind the widgets.
@@ -337,7 +350,7 @@ fn chip(label: &str, active: bool) -> gtk::ToggleButton {
     gtk::ToggleButton::builder()
         .label(label)
         .active(active)
-        .css_classes(["flat", "pill", "caption"])
+        .css_classes(["flat", "filter-chip", "caption"])
         .build()
 }
 
