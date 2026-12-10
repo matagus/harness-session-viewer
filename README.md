@@ -1,17 +1,25 @@
 # Harness Session Viewer
 
-A small desktop app (GTK4 + libadwaita) for browsing your Pi Coding Agent
-sessions. Search across all sessions, then read a session in one of two views:
+A small desktop app (GTK4 + libadwaita) for browsing the sessions your coding
+agent harness leaves on disk. [Pi](https://pi.dev) is supported today; more
+harnesses are coming.
 
-- **Answers** — just the model's replies, rendered as markdown.
-- **Transcript** — the full conversation: your prompts, replies, thinking and
-  tool runs. Thinking and tool output start folded; toggle them with the
-  Prompts / Narration / Tools / Thinking chips, filter by tool name, or show
-  only runs with errors.
+## Features
 
-Search matches both your prompts and the model's replies. Use the dropdown to
-filter sessions by project. Your filter choices are remembered between runs.
-Follows the system light/dark style.
+- **Search** across all sessions — matches both your prompts and the model's
+  replies.
+- **Filter by project** with a dropdown; filter choices are remembered between
+  runs.
+- **Two reading views**: *Answers* shows just the model's replies; *Transcript*
+  shows the full conversation — prompts, replies, thinking and tool runs.
+- **Role filters** in the transcript: toggle Prompts / Narration / Tools /
+  Thinking chips. Thinking and tool output start folded.
+- **Tool filters**: narrow to a specific tool name, or show only runs with
+  errors.
+- **Rich rendering**: markdown with framed code blocks and tables; URLs open
+  in your browser, file paths reveal the file in your file manager.
+- **Delete sessions** from disk via the session menu (with confirmation).
+- Follows the system light/dark style.
 
 ## Run (macOS)
 
@@ -20,7 +28,8 @@ brew install gtk4 libadwaita pkgconf
 cargo run --release
 ```
 
-Sessions are read from `~/.pi/agent/sessions` (or `$PI_CODING_AGENT_DIR/sessions`).
+Pi sessions are read from `~/.pi/agent/sessions` (or
+`$PI_CODING_AGENT_DIR/sessions`).
 
 ## Code layout
 
