@@ -67,6 +67,10 @@ struct Ui {
     fold_all: gtk::Button,
     jumps: gtk::ListBox,
     jump_targets: RefCell<Vec<gtk::Widget>>,
+    errors_only: gtk::CheckButton,
+    tool_checks: gtk::Box,
+    /// Set once the window exists, so renders can wire new checkboxes.
+    weak_self: RefCell<Option<std::rc::Weak<Ui>>>,
 }
 
 /// Shows the app window, or brings the existing one forward.
@@ -83,6 +87,7 @@ pub fn present(app: &adw::Application) {
     let projects = sessions::projects(&all);
 
     let ui = Rc::new(build_ui(all, projects));
+    *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
     let _shell = Shell::new(app, &ui.split);
     connect_signals(&ui);
     ui.refresh_list();
@@ -203,7 +208,7 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
     content_header.pack_end(&mode);
 
     let filters = prefs::load();
-    let (chips, chip_buttons, fold_all) = build_chips(filters);
+    let (chips, chip_buttons, fold_all, errors_only, tool_checks) = build_chips(filters.clone());
     let content_toolbar = adw::ToolbarView::new();
     content_toolbar.add_top_bar(&content_header);
     content_toolbar.add_top_bar(&chips);
@@ -240,12 +245,23 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
         fold_all,
         jumps,
         jump_targets: RefCell::new(Vec::new()),
+        errors_only,
+        tool_checks,
+        weak_self: RefCell::new(None),
     }
 }
 
 /// The filter chip row under the header, only shown in Transcript mode,
 /// with the expand/collapse-all control at its end.
-fn build_chips(filters: Filters) -> (gtk::Box, [gtk::ToggleButton; 4], gtk::Button) {
+fn build_chips(
+    filters: Filters,
+) -> (
+    gtk::Box,
+    [gtk::ToggleButton; 4],
+    gtk::Button,
+    gtk::CheckButton,
+    gtk::Box,
+) {
     let chip_buttons = [
         chip("Prompts", filters.prompts),
         chip("Narration", filters.narration),
@@ -278,7 +294,42 @@ fn build_chips(filters: Filters) -> (gtk::Box, [gtk::ToggleButton; 4], gtk::Butt
         .halign(gtk::Align::End)
         .build();
     chips.append(&fold_all);
-    (chips, chip_buttons, fold_all)
+
+    // Advanced filters live in a popover so the chip row stays simple.
+    let errors_only = gtk::CheckButton::builder()
+        .label("Only runs with errors")
+        .active(filters.errors_only)
+        .build();
+    let tool_checks = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .build();
+    let pop_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .margin_top(10)
+        .margin_bottom(10)
+        .margin_start(10)
+        .margin_end(10)
+        .build();
+    pop_box.append(&errors_only);
+    pop_box.append(
+        &gtk::Label::builder()
+            .label("Show tools:")
+            .xalign(0.0)
+            .css_classes(["dim-label", "caption"])
+            .build(),
+    );
+    pop_box.append(&tool_checks);
+    let popover = gtk::Popover::builder().child(&pop_box).build();
+    let advanced = gtk::MenuButton::builder()
+        .icon_name("funnel-symbolic")
+        .tooltip_text("Advanced filters")
+        .css_classes(["flat"])
+        .popover(&popover)
+        .build();
+    chips.append(&advanced);
+    (chips, chip_buttons, fold_all, errors_only, tool_checks)
 }
 
 /// One filter chip: a small pill-shaped toggle.
@@ -335,7 +386,7 @@ impl Ui {
         let transcript_mode = self.mode.active_name().as_deref() == Some("transcript");
         self.chips.set_visible(transcript_mode);
         if transcript_mode {
-            self.render_transcript(session, state.filters);
+            self.render_transcript(session, &state.filters);
         } else {
             self.render_answers(session);
         }
@@ -372,6 +423,32 @@ impl Ui {
                     .build(),
             );
         }
+    }
+
+    /// Refills the per-tool checkboxes when the session's tool set changes.
+    fn rebuild_tool_checks(&self, names: &[String], filters: &Filters) -> bool {
+        let mut current: Vec<String> = Vec::new();
+        let mut child = self.tool_checks.first_child();
+        while let Some(c) = child {
+            if let Ok(check) = c.clone().downcast::<gtk::CheckButton>() {
+                current.push(check.label().map(String::from).unwrap_or_default());
+            }
+            child = c.next_sibling();
+        }
+        if current == names {
+            return false;
+        }
+        while let Some(child) = self.tool_checks.first_child() {
+            self.tool_checks.remove(&child);
+        }
+        for name in names {
+            let check = gtk::CheckButton::builder()
+                .label(name)
+                .active(!filters.hidden_tools.contains(name))
+                .build();
+            self.tool_checks.append(&check);
+        }
+        true
     }
 
     /// Clears the prompt jump list (called before re-rendering).
@@ -431,9 +508,14 @@ impl Ui {
 
     /// The full conversation: prompts as headings, prose as markdown, tool
     /// runs folded into one expandable summary line.
-    fn render_transcript(&self, session: &sessions::Session, filters: Filters) {
+    fn render_transcript(&self, session: &sessions::Session, filters: &Filters) {
         self.clear_jumps();
         let items = transcript::items(&session.events());
+        if self.rebuild_tool_checks(&transcript::tool_names(&items), filters)
+            && let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade())
+        {
+            connect_tool_checks(&ui);
+        }
         let mut shown_any = false;
         for item in &items {
             let mut jump_target: Option<(String, gtk::Widget)> = None;
@@ -453,7 +535,17 @@ impl Ui {
                 }
                 // Hidden tools still leave their one-line fold behind;
                 // errors are pinned by run_widget regardless.
-                Item::Run(run) => run_widget(run, filters.tools),
+                Item::Run(run) => {
+                    let visible: Vec<&transcript::Call> = run
+                        .calls
+                        .iter()
+                        .filter(|c| !filters.hidden_tools.contains(&c.call.name))
+                        .collect();
+                    if visible.is_empty() || (filters.errors_only && !visible.iter().any(|c| c.is_error)) {
+                        continue;
+                    }
+                    run_widget(&visible, filters.tools)
+                }
                 _ => continue,
             };
             self.reader.append(&widget);
@@ -515,10 +607,14 @@ fn thinking_widget(text: &str) -> gtk::Widget {
 
 /// A run of tool calls behind one summary line; failed calls stay visible
 /// underneath even while the run is folded.
-fn run_widget(run: &transcript::Run, expanded: bool) -> gtk::Widget {
+fn run_widget(visible: &[&transcript::Call], expanded: bool) -> gtk::Widget {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let shown = transcript::Run {
+        calls: visible.iter().map(|c| (*c).clone()).collect(),
+    };
+    let summary = shown.summary();
     let expander = gtk::Expander::builder()
-        .label(run.summary())
+        .label(summary)
         .expanded(expanded)
         .css_classes(["run-fold"])
         .build();
@@ -527,13 +623,13 @@ fn run_widget(run: &transcript::Run, expanded: bool) -> gtk::Widget {
         .spacing(6)
         .margin_start(12)
         .build();
-    for call in &run.calls {
+    for call in visible {
         body.append(&call_widget(call));
     }
     expander.set_child(Some(&body));
     outer.append(&expander);
     // Errors are never hidden by a fold.
-    for call in run.calls.iter().filter(|c| c.is_error) {
+    for call in visible.iter().filter(|c| c.is_error) {
         outer.append(&error_row(call));
     }
     outer.upcast()
@@ -669,6 +765,31 @@ fn session_row(session: &sessions::Session) -> gtk::ListBoxRow {
     gtk::ListBoxRow::builder().child(&row_box).build()
 }
 
+/// Wires the per-tool checkboxes to the hidden-tools filter. Called after
+/// the checkboxes are (re)built for a session.
+fn connect_tool_checks(ui: &Rc<Ui>) {
+    let mut child = ui.tool_checks.first_child();
+    while let Some(c) = child {
+        if let Ok(check) = c.clone().downcast::<gtk::CheckButton>() {
+            let ui2 = ui.clone();
+            check.connect_toggled(move |b| {
+                let name = b.label().map(String::from).unwrap_or_default();
+                {
+                    let mut state = ui2.state.borrow_mut();
+                    if b.is_active() {
+                        state.filters.hidden_tools.retain(|t| t != &name);
+                    } else if !state.filters.hidden_tools.contains(&name) {
+                        state.filters.hidden_tools.push(name);
+                    }
+                    prefs::save(&state.filters);
+                }
+                ui2.render_reader();
+            });
+        }
+        child = c.next_sibling();
+    }
+}
+
 fn connect_signals(ui: &Rc<Ui>) {
     {
         let ui2 = ui.clone();
@@ -682,6 +803,17 @@ fn connect_signals(ui: &Rc<Ui>) {
     {
         let ui2 = ui.clone();
         ui.mode.connect_active_name_notify(move |_| ui2.render_reader());
+    }
+    {
+        let ui2 = ui.clone();
+        ui.errors_only.connect_toggled(move |b| {
+            {
+                let mut state = ui2.state.borrow_mut();
+                state.filters.errors_only = b.is_active();
+                prefs::save(&state.filters);
+            }
+            ui2.render_reader();
+        });
     }
     {
         let ui2 = ui.clone();

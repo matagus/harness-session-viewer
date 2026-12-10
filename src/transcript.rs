@@ -139,6 +139,21 @@ fn attach_result(items: &mut [Item], call_id: &str, output: &str, is_error: bool
     }
 }
 
+/// Distinct tool names used in a session, sorted, for the filter popover.
+pub fn tool_names(items: &[Item]) -> Vec<String> {
+    let mut names: Vec<String> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Run(run) => Some(run),
+            _ => None,
+        })
+        .flat_map(|run| run.calls.iter().map(|c| c.call.name.clone()))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Long tool output shown inline before the reader asks for the rest.
 pub const OUTPUT_PREVIEW_LINES: usize = 12;
 
@@ -245,6 +260,12 @@ mod tests {
         let items = items(&events);
         let Item::Run(run) = &items[0] else { panic!("expected a run") };
         assert_eq!(run.summary(), "Ran 1 tool · 1 failed");
+    }
+
+    #[test]
+    fn tool_names_are_distinct_and_sorted() {
+        let events = [call("a", "read", 0), call("b", "bash", 0), call("c", "read", 0)];
+        assert_eq!(tool_names(&items(&events)), ["bash", "read"]);
     }
 
     #[test]

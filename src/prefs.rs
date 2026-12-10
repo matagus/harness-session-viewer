@@ -8,13 +8,17 @@ use serde::{Deserialize, Serialize};
 
 /// What the transcript shows. Tools and thinking start folded away; prompts
 /// and narration are the conversation, so they start visible.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Filters {
     pub prompts: bool,
     pub narration: bool,
     pub tools: bool,
     pub thinking: bool,
+    /// Only show runs that contain a failed call.
+    pub errors_only: bool,
+    /// Tool names to hide entirely (empty = show every tool).
+    pub hidden_tools: Vec<String>,
 }
 
 impl Default for Filters {
@@ -24,6 +28,8 @@ impl Default for Filters {
             narration: true,
             tools: false,
             thinking: false,
+            errors_only: false,
+            hidden_tools: Vec::new(),
         }
     }
 }
