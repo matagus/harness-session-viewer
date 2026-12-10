@@ -1,2 +1,268 @@
-//! Scanning, parsing and searching the session store. Placeholder; the real
-//! implementation lands with the data step.
+//! Scanning, parsing and searching the Pi Coding Agent session store.
+//!
+//! Sessions are JSONL files under `~/.pi/agent/sessions/<encoded-cwd>/`. Each
+//! line is an entry; the ones that matter here are `message` entries whose
+//! inner role is `user` or `assistant`. Everything else (tool calls, tool
+//! results, thinking blocks) is skipped: the viewer only shows what the model
+//! answered, but searches both sides of the conversation.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+/// One session on disk, with just enough text to list and search it.
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub path: PathBuf,
+    /// Working directory the session ran in.
+    pub cwd: String,
+    /// ISO timestamp from the session header (sorts chronologically).
+    pub timestamp: String,
+    /// First user message, trimmed to one line, for the sidebar.
+    pub title: String,
+    /// Lowercased user + assistant text, for substring search.
+    haystack: String,
+}
+
+impl Session {
+    /// Whether every whitespace-separated needle occurs in the conversation.
+    pub fn matches(&self, query: &str) -> bool {
+        let q = query.to_lowercase();
+        q.split_whitespace().all(|word| self.haystack.contains(word))
+    }
+
+    /// The model's replies, in order, as raw markdown.
+    pub fn replies(&self) -> Vec<String> {
+        let Ok(file) = fs::File::open(&self.path) else {
+            return Vec::new();
+        };
+        let mut replies = Vec::new();
+        for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
+            let Ok(line) = line else { break };
+            let Some(entry) = parse_line(&line) else {
+                continue;
+            };
+            if let Entry::Message { message } = entry
+                && message.role == "assistant"
+            {
+                let text = message.text();
+                if !text.trim().is_empty() {
+                    replies.push(text);
+                }
+            }
+        }
+        replies
+    }
+}
+
+/// The entries we care about; anything else deserializes to `Other`.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
+enum Entry {
+    #[serde(rename = "session")]
+    Header {
+        #[serde(default)]
+        cwd: String,
+        #[serde(default)]
+        timestamp: String,
+    },
+    #[serde(rename = "message")]
+    Message { message: Message },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Deserialize)]
+struct Message {
+    role: String,
+    #[serde(default)]
+    content: Content,
+}
+
+/// Message content: a plain string (system) or a list of typed blocks.
+#[derive(Debug, Default, Deserialize)]
+#[serde(untagged)]
+enum Content {
+    Text(String),
+    Blocks(Vec<Block>),
+    #[default]
+    None,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
+enum Block {
+    #[serde(rename = "text")]
+    Text { text: String },
+    #[serde(other)]
+    Other,
+}
+
+impl Message {
+    /// All text blocks joined; thinking and tool calls stay out.
+    fn text(&self) -> String {
+        match &self.content {
+            Content::Text(s) => s.clone(),
+            Content::Blocks(blocks) => blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Text { text } => Some(text.as_str()),
+                    Block::Other => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+            Content::None => String::new(),
+        }
+    }
+}
+
+fn parse_line(line: &str) -> Option<Entry> {
+    serde_json::from_str(line).ok()
+}
+
+/// Reads one session file. Returns `None` if it has no header or no user
+/// message at all (nothing to show or search).
+pub fn load(path: &Path) -> Option<Session> {
+    let file = fs::File::open(path).ok()?;
+    let mut cwd = String::new();
+    let mut timestamp = String::new();
+    let mut title = String::new();
+    let mut haystack = String::new();
+    for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
+        let Ok(line) = line else { break };
+        match parse_line(&line)? {
+            Entry::Header {
+                cwd: c,
+                timestamp: t,
+            } => {
+                cwd = c;
+                timestamp = t;
+            }
+            Entry::Message { message } => {
+                if message.role != "user" && message.role != "assistant" {
+                    continue;
+                }
+                let text = message.text();
+                if message.role == "user" && title.is_empty() {
+                    title = first_line(&text);
+                }
+                haystack.push_str(&text.to_lowercase());
+                haystack.push('\n');
+            }
+            Entry::Other => {}
+        }
+    }
+    if timestamp.is_empty() || title.is_empty() {
+        return None;
+    }
+    Some(Session {
+        path: path.to_path_buf(),
+        cwd,
+        timestamp,
+        title,
+        haystack,
+    })
+}
+
+/// Scans every project folder under `root`, newest sessions first.
+pub fn scan(root: &Path) -> Vec<Session> {
+    let mut sessions = Vec::new();
+    let Ok(projects) = fs::read_dir(root) else {
+        return sessions;
+    };
+    for project in projects.flatten() {
+        let Ok(files) = fs::read_dir(project.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let path = file.path();
+            if path.extension().is_some_and(|e| e == "jsonl")
+                && let Some(session) = load(&path)
+            {
+                sessions.push(session);
+            }
+        }
+    }
+    sessions.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    sessions
+}
+
+/// Distinct project directories, sorted, for the filter dropdown.
+pub fn projects(sessions: &[Session]) -> Vec<String> {
+    let mut cwds: Vec<String> = sessions.iter().map(|s| s.cwd.clone()).collect();
+    cwds.sort();
+    cwds.dedup();
+    cwds
+}
+
+/// First non-empty line, squeezed to at most 90 characters.
+fn first_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("(empty)");
+    let mut out: String = line.chars().take(90).collect();
+    if line.chars().count() > 90 {
+        out.push('…');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = concat!(
+        "{\"type\":\"session\",\"version\":3,\"id\":\"x\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/tmp/proj\"}\n",
+        "{\"type\":\"model_change\",\"modelId\":\"m\"}\n",
+        "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Fix the bug\\nplease\"}]}}\n",
+        "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\"},{\"type\":\"text\",\"text\":\"Done **fixing**.\"},{\"type\":\"toolCall\",\"name\":\"bash\"}]}}\n",
+        "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"content\":[{\"type\":\"text\",\"text\":\"output\"}]}}\n",
+        "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Second reply.\"}]}}\n",
+    );
+
+    fn sample_file() -> PathBuf {
+        let dir = std::env::temp_dir().join("hsv-tests");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.jsonl");
+        fs::write(&path, SAMPLE).unwrap();
+        path
+    }
+
+    #[test]
+    fn loads_title_cwd_and_timestamp() {
+        let s = load(&sample_file()).unwrap();
+        assert_eq!(s.title, "Fix the bug");
+        assert_eq!(s.cwd, "/tmp/proj");
+        assert_eq!(s.timestamp, "2026-01-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn replies_skip_thinking_tools_and_results() {
+        let s = load(&sample_file()).unwrap();
+        assert_eq!(s.replies(), ["Done **fixing**.", "Second reply."]);
+    }
+
+    #[test]
+    fn search_covers_both_sides_case_insensitively() {
+        let s = load(&sample_file()).unwrap();
+        assert!(s.matches("fix BUG"));
+        assert!(s.matches("second"));
+        assert!(!s.matches("output")); // tool results are not conversation
+        assert!(!s.matches("hmm")); // thinking is not shown or searched
+        assert!(s.matches(""));
+    }
+
+    #[test]
+    fn string_content_and_unknown_entries_are_tolerated() {
+        let entry = parse_line(
+            "{\"type\":\"message\",\"message\":{\"role\":\"system\",\"content\":\"plain\"}}",
+        )
+        .unwrap();
+        assert!(matches!(entry, Entry::Message { .. }));
+        assert!(matches!(parse_line("{\"type\":\"custom\"}").unwrap(), Entry::Other));
+        assert!(parse_line("not json").is_none());
+    }
+}
