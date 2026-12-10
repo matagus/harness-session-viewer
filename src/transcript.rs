@@ -167,20 +167,6 @@ pub fn output_preview(output: &str) -> (String, usize) {
     (lines[..OUTPUT_PREVIEW_LINES].join("\n"), hidden)
 }
 
-/// First non-empty line, squeezed to at most 90 characters.
-pub fn first_line(text: &str) -> String {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("(empty)");
-    let mut out: String = line.chars().take(90).collect();
-    if line.chars().count() > 90 {
-        out.push('…');
-    }
-    out
-}
-
 /// Milliseconds as a short human duration: "800ms", "12s", "2m 05s".
 pub fn human_ms(ms: i64) -> String {
     if ms < 1000 {

@@ -407,9 +407,14 @@ fn strip_leading_paths(text: &str) -> &str {
     if rest.is_empty() { trimmed } else { rest }
 }
 
-/// First non-empty line, squeezed to at most 90 characters.
-fn first_line(text: &str) -> String {
-    let text = strip_leading_paths(text);
+/// First non-empty line, squeezed to at most 90 characters. Leading
+/// file-path tokens are dropped so pasted screenshots don't become titles.
+pub fn first_line(text: &str) -> String {
+    squeeze_line(strip_leading_paths(text))
+}
+
+/// First non-empty line, squeezed to at most 90 characters, text as-is.
+pub fn squeeze_line(text: &str) -> String {
     let line = text
         .lines()
         .map(str::trim)

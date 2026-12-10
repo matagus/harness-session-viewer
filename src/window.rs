@@ -627,7 +627,7 @@ impl Ui {
             let widget = match item {
                 Item::Prompt { text, images } if filters.prompts => {
                     let w = prompt_widget(text, *images);
-                    jump_target = Some((transcript::first_line(text), w.clone()));
+                    jump_target = Some((sessions::squeeze_line(text), w.clone()));
                     w
                 }
                 Item::Thinking { text } if filters.thinking => thinking_widget(text),
@@ -680,7 +680,7 @@ fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
         .css_classes(["prompt-heading"])
         .margin_top(10)
         .build();
-    let mut label = format!("You · {}", transcript::first_line(text));
+    let mut label = format!("You · {}", sessions::squeeze_line(text));
     if images > 0 {
         label.push_str(&format!(
             " · {images} image{}",
