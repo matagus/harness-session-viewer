@@ -37,22 +37,6 @@ impl Session {
         q.split_whitespace()
             .all(|word| self.haystack.contains(word))
     }
-
-    /// The model's final answers, one per turn, in order, as raw markdown.
-    /// `mark_final_answers` already picked each turn's last non-empty text
-    /// when the session was parsed, so this just collects those.
-    pub fn replies(&self) -> Vec<String> {
-        self.events
-            .iter()
-            .filter_map(|event| match event {
-                Event::Text {
-                    text,
-                    final_answer: true,
-                } => Some(text.clone()),
-                _ => None,
-            })
-            .collect()
-    }
 }
 
 /// One entry of the full conversation, in file order. This is the raw
@@ -64,7 +48,7 @@ pub enum Event {
     /// Assistant reasoning ("thinking" block).
     Thinking { text: String },
     /// Assistant prose. `final_answer` marks the last text before the next
-    /// prompt — the same text the Answers view shows.
+    /// prompt; it always shows regardless of the Narration filter.
     Text { text: String, final_answer: bool },
     /// A tool invocation; its result arrives as a later `ToolResult`.
     Call(ToolCall),
@@ -465,14 +449,6 @@ mod tests {
     }
 
     #[test]
-    fn replies_keep_only_the_final_answer_of_each_turn() {
-        let s = load(&sample_file()).unwrap();
-        // "Let me look at the bug." is narration before a tool call in the
-        // first turn; only "Done **fixing**." survives from that turn.
-        assert_eq!(s.replies(), ["Done **fixing**.", "Second reply."]);
-    }
-
-    #[test]
     fn trailing_turn_without_a_new_prompt_is_kept() {
         let dir = sample_file().parent().unwrap().to_path_buf();
         let path = dir.join("trailing.jsonl");
@@ -487,7 +463,18 @@ mod tests {
         )
         .unwrap();
         let s = load(&path).unwrap();
-        assert_eq!(s.replies(), ["final"]);
+        let finals: Vec<&str> = s
+            .events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Text {
+                    text,
+                    final_answer: true,
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(finals, ["final"]);
     }
 
     #[test]

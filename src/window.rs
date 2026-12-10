@@ -1,4 +1,4 @@
-//! The main window: session sidebar and a reader for the model's replies.
+//! The main window: session sidebar and a transcript reader.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -26,8 +26,6 @@ const CSS: &str = "
 }
 .md-code { padding: 10px 12px; }
 .md-table .md-cell.heading { font-weight: bold; }
-.reply-separator { margin: 6px 0; }
-.reply-separator trough { min-height: 2px; }
 .prompt-heading {
   border-left: 3px solid alpha(@accent_color, 0.55);
   padding-left: 10px;
@@ -76,8 +74,6 @@ struct Ui {
     project_filter: gtk::DropDown,
     projects: Vec<String>,
     title: adw::WindowTitle,
-    mode: adw::ToggleGroup,
-    chips: gtk::Box,
     chip_buttons: [gtk::ToggleButton; 4],
     fold_all: gtk::Button,
     jumps: gtk::ListBox,
@@ -162,7 +158,7 @@ fn build_sidebar(
             .vexpand(true)
             .build(),
     );
-    // Prompt jump list: filled when a session opens, hidden in Answers mode.
+    // Prompt jump list: filled when a session opens.
     let jumps = gtk::ListBox::builder()
         .css_classes(["navigation-sidebar"])
         .selection_mode(gtk::SelectionMode::None)
@@ -170,7 +166,6 @@ fn build_sidebar(
     let jump_scroll = gtk::ScrolledWindow::builder()
         .child(&jumps)
         .vexpand(true)
-        .visible(false)
         .build();
     sidebar_box.append(&jump_scroll);
     let sidebar_header = adw::HeaderBar::new();
@@ -183,7 +178,7 @@ fn build_sidebar(
 fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
     let (sidebar_toolbar, search, project_filter, list, jumps) = build_sidebar(&projects);
 
-    // Reader: replies stacked in a scrollable column.
+    // Reader: transcript items stacked in a scrollable column.
     let reader = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(14)
@@ -199,7 +194,7 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
     let empty = adw::StatusPage::builder()
         .icon_name("system-search-symbolic")
         .title("No session selected")
-        .description("Search your Pi sessions and pick one to read the model's replies.")
+        .description("Search your Pi sessions and pick one to read the conversation.")
         .build();
     let content_stack = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::Crossfade)
@@ -208,25 +203,8 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
     content_stack.add_named(&reader_scroll, Some("reader"));
 
     let title = adw::WindowTitle::new("Session Viewer", "");
-    // Answers keeps the calm replies-only reading; Transcript shows the
-    // whole conversation with tool activity folded.
-    let mode = adw::ToggleGroup::builder()
-        .tooltip_text("What the reader shows")
-        .build();
-    let answers = adw::Toggle::builder()
-        .name("answers")
-        .label("Answers")
-        .build();
-    let transcript_toggle = adw::Toggle::builder()
-        .name("transcript")
-        .label("Transcript")
-        .build();
-    mode.add(answers);
-    mode.add(transcript_toggle);
-    mode.set_active_name(Some("answers"));
     let content_header = adw::HeaderBar::new();
     content_header.set_title_widget(Some(&title));
-    content_header.pack_end(&mode);
 
     // Per-session actions, at the far right of the header.
     let delete_item = gio::MenuItem::new(Some("Delete session…"), Some("session.delete"));
@@ -273,8 +251,6 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
         project_filter,
         projects,
         title,
-        mode,
-        chips,
         chip_buttons,
         fold_all,
         jumps,
@@ -286,8 +262,8 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
     }
 }
 
-/// The filter chip row under the header, only shown in Transcript mode,
-/// with the expand/collapse-all control at its end.
+/// The filter chip row under the header, with the expand/collapse-all
+/// control at its end.
 fn build_chips(
     filters: Filters,
 ) -> (
@@ -310,7 +286,6 @@ fn build_chips(
         .margin_bottom(6)
         .margin_start(12)
         .margin_end(12)
-        .visible(false)
         .build();
     chips.append(
         &gtk::Label::builder()
@@ -405,7 +380,7 @@ impl Ui {
         self.session_menu.set_sensitive(false);
     }
 
-    /// Shows the replies of `index` (into `all`) in the reader.
+    /// Shows the transcript of `index` (into `all`) in the reader.
     fn show_session(&self, index: usize) {
         self.state.borrow_mut().current = Some(index);
         self.session_menu.set_sensitive(true);
@@ -477,7 +452,7 @@ impl Ui {
         );
     }
 
-    /// Fills the reader from the current session and view mode.
+    /// Fills the reader from the current session.
     fn render_reader(&self) {
         let state = self.state.borrow();
         let Some(index) = state.current else { return };
@@ -488,15 +463,8 @@ impl Ui {
         while let Some(child) = self.reader.first_child() {
             self.reader.remove(&child);
         }
-        let transcript_mode = self.mode.active_name().as_deref() == Some("transcript");
-        self.chips.set_visible(transcript_mode);
-        if transcript_mode {
-            self.render_transcript(session, &state.filters);
-        } else {
-            self.render_answers(session);
-        }
+        self.render_transcript(session, &state.filters);
         self.fold_all.set_label("Expand all");
-        self.jumps.parent().unwrap().set_visible(transcript_mode);
         self.title.set_title(&session.title);
         self.title.set_subtitle(&format!(
             "{} · {}",
@@ -505,29 +473,6 @@ impl Ui {
         ));
         self.content_stack.set_visible_child_name("reader");
         self.reader_scroll.vadjustment().set_value(0.0);
-    }
-
-    /// The calm view: each turn's final answer, separated by rules.
-    fn render_answers(&self, session: &sessions::Session) {
-        let replies = session.replies();
-        for (n, reply) in replies.iter().enumerate() {
-            if n > 0 {
-                let sep = gtk::Separator::new(gtk::Orientation::Horizontal);
-                sep.add_css_class("reply-separator");
-                self.reader.append(&sep);
-            }
-            let block = gtk::Box::new(gtk::Orientation::Vertical, 10);
-            markdown_view::render_into(&block, reply);
-            self.reader.append(&block);
-        }
-        if replies.is_empty() {
-            self.reader.append(
-                &gtk::Label::builder()
-                    .label("This session has no model replies yet.")
-                    .css_classes(["dim-label"])
-                    .build(),
-            );
-        }
     }
 
     /// Refills the per-tool checkboxes when the session's tool set changes.
@@ -910,11 +855,6 @@ fn connect_signals(ui: &Rc<Ui>) {
         let ui2 = ui.clone();
         ui.project_filter
             .connect_selected_notify(move |_| ui2.refresh_list());
-    }
-    {
-        let ui2 = ui.clone();
-        ui.mode
-            .connect_active_name_notify(move |_| ui2.render_reader());
     }
     {
         let ui2 = ui.clone();

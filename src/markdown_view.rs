@@ -265,7 +265,7 @@ fn escape(text: &str) -> String {
 fn code_span(code: &str) -> String {
     if let Some(cwd) = session_cwd() {
         let token = code.trim();
-        // `src/sessions.rs::replies()` → check `src/sessions.rs` only.
+        // `src/sessions.rs::events()` → check `src/sessions.rs` only.
         let path_part = token.split("::").next().unwrap_or(token);
         let mentions = file_paths::mentions(path_part, Path::new(&cwd));
         if mentions.len() == 1 && mentions[0].start == 0 && mentions[0].end == path_part.len() {

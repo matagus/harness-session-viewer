@@ -11,8 +11,8 @@ harnesses are coming.
   replies.
 - **Filter by project** with a dropdown; filter choices are remembered between
   runs.
-- **Two reading views**: *Answers* shows just the model's replies; *Transcript*
-  shows the full conversation — prompts, replies, thinking and tool runs.
+- **Transcript view**: the full conversation — prompts, replies, thinking
+  and tool runs.
 - **Role filters** in the transcript: toggle Prompts / Narration / Tools /
   Thinking chips. Thinking and tool output start folded.
 - **Tool filters**: narrow to a specific tool name, or show only runs with

@@ -65,7 +65,7 @@ pub enum Item {
     Thinking {
         text: String,
     },
-    /// Assistant prose; `final_answer` texts are what the Answers view shows.
+    /// Assistant prose; `final_answer` texts always show, narration is filterable.
     Text {
         text: String,
         final_answer: bool,
