@@ -65,6 +65,8 @@ struct Ui {
     chips: gtk::Box,
     chip_buttons: [gtk::ToggleButton; 4],
     fold_all: gtk::Button,
+    jumps: gtk::ListBox,
+    jump_targets: RefCell<Vec<gtk::Widget>>,
 }
 
 /// Shows the app window, or brings the existing one forward.
@@ -97,7 +99,9 @@ fn install_css() {
 }
 
 /// The sidebar: search, project filter, session list.
-fn build_sidebar(projects: &[String]) -> (adw::ToolbarView, gtk::SearchEntry, gtk::DropDown, gtk::ListBox) {
+fn build_sidebar(
+    projects: &[String],
+) -> (adw::ToolbarView, gtk::SearchEntry, gtk::DropDown, gtk::ListBox, gtk::ListBox) {
     // Search on top, project filter under it, then the list.
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search conversations")
@@ -132,15 +136,26 @@ fn build_sidebar(projects: &[String]) -> (adw::ToolbarView, gtk::SearchEntry, gt
             .vexpand(true)
             .build(),
     );
+    // Prompt jump list: filled when a session opens, hidden in Answers mode.
+    let jumps = gtk::ListBox::builder()
+        .css_classes(["navigation-sidebar"])
+        .selection_mode(gtk::SelectionMode::None)
+        .build();
+    let jump_scroll = gtk::ScrolledWindow::builder()
+        .child(&jumps)
+        .vexpand(true)
+        .visible(false)
+        .build();
+    sidebar_box.append(&jump_scroll);
     let sidebar_header = adw::HeaderBar::new();
     let sidebar_toolbar = adw::ToolbarView::new();
     sidebar_toolbar.add_top_bar(&sidebar_header);
     sidebar_toolbar.set_content(Some(&sidebar_box));
-    (sidebar_toolbar, search, project_filter, list)
+    (sidebar_toolbar, search, project_filter, list, jumps)
 }
 
 fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
-    let (sidebar_toolbar, search, project_filter, list) = build_sidebar(&projects);
+    let (sidebar_toolbar, search, project_filter, list, jumps) = build_sidebar(&projects);
 
     // Reader: replies stacked in a scrollable column.
     let reader = gtk::Box::builder()
@@ -223,6 +238,8 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
         chips,
         chip_buttons,
         fold_all,
+        jumps,
+        jump_targets: RefCell::new(Vec::new()),
     }
 }
 
@@ -323,6 +340,7 @@ impl Ui {
             self.render_answers(session);
         }
         self.fold_all.set_label("Expand all");
+        self.jumps.parent().unwrap().set_visible(transcript_mode);
         self.title.set_title(&session.title);
         self.title.set_subtitle(&format!(
             "{} · {}",
@@ -356,7 +374,43 @@ impl Ui {
         }
     }
 
-    /// Opens or closes run and thinking folds under `widget`. Individual
+    /// Clears the prompt jump list (called before re-rendering).
+    fn clear_jumps(&self) {
+        while let Some(child) = self.jumps.first_child() {
+            self.jumps.remove(&child);
+        }
+        self.jump_targets.borrow_mut().clear();
+    }
+
+    /// Adds one prompt to the jump list; activating scrolls it into view.
+    fn add_jump(&self, label: &str, target: &gtk::Widget) {
+        let row = gtk::Label::builder()
+            .label(label)
+            .xalign(0.0)
+            .wrap(true)
+            .lines(2)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["caption"])
+            .margin_top(4)
+            .margin_bottom(4)
+            .margin_start(6)
+            .margin_end(6)
+            .build();
+        self.jumps.append(&row);
+        self.jump_targets.borrow_mut().push(target.clone());
+    }
+
+    /// Scrolls the reader so `target` sits near the top.
+    fn scroll_to(&self, target: &gtk::Widget) {
+        let Some(point) = target.compute_point(&self.reader, &gtk::graphene::Point::zero()) else {
+            return;
+        };
+        let adj = self.reader_scroll.vadjustment();
+        let max = (adj.upper() - adj.page_size()).max(0.0);
+        adj.set_value((f64::from(point.y()) - 8.0).clamp(0.0, max));
+    }
+
+    /// Opens or closes run and thinking folds under `widget`.
     /// call folds inside a run are left as the reader set them.
     fn set_folds_expanded(&self, widget: &gtk::Widget, expand: bool) {
         if let Ok(expander) = widget.clone().downcast::<gtk::Expander>() {
@@ -378,11 +432,17 @@ impl Ui {
     /// The full conversation: prompts as headings, prose as markdown, tool
     /// runs folded into one expandable summary line.
     fn render_transcript(&self, session: &sessions::Session, filters: Filters) {
+        self.clear_jumps();
         let items = transcript::items(&session.events());
         let mut shown_any = false;
         for item in &items {
+            let mut jump_target: Option<(String, gtk::Widget)> = None;
             let widget = match item {
-                Item::Prompt { text, images } if filters.prompts => prompt_widget(text, *images),
+                Item::Prompt { text, images } if filters.prompts => {
+                    let w = prompt_widget(text, *images);
+                    jump_target = Some((transcript::first_line(text), w.clone()));
+                    w
+                }
                 Item::Thinking { text } if filters.thinking => thinking_widget(text),
                 // Final answers always show; the Narration chip controls
                 // only the progress prose between tool calls.
@@ -397,6 +457,9 @@ impl Ui {
                 _ => continue,
             };
             self.reader.append(&widget);
+            if let Some((label, target)) = jump_target {
+                self.add_jump(&label, &target);
+            }
             shown_any = true;
         }
         if !shown_any {
@@ -619,6 +682,15 @@ fn connect_signals(ui: &Rc<Ui>) {
     {
         let ui2 = ui.clone();
         ui.mode.connect_active_name_notify(move |_| ui2.render_reader());
+    }
+    {
+        let ui2 = ui.clone();
+        ui.jumps.connect_row_activated(move |_, row| {
+            let target = ui2.jump_targets.borrow().get(row.index() as usize).cloned();
+            if let Some(target) = target {
+                ui2.scroll_to(&target);
+            }
+        });
     }
     {
         let ui2 = ui.clone();
