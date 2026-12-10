@@ -74,11 +74,10 @@ fn token_end(text: &str, start: usize) -> usize {
         .unwrap_or(text.len())
 }
 
-/// Trims trailing sentence punctuation and unmatched closing brackets,
-/// then strips a `:line[:col]` suffix. Returns the path part and the byte
-/// length of the mention including its suffix.
-fn strip_suffix(raw: &str) -> Option<(&str, usize)> {
-    let mut token = raw;
+/// Trims trailing sentence punctuation and unmatched closing brackets
+/// that likely belong to the surrounding prose, not the token itself.
+pub fn trim_trailing_punctuation(token: &str) -> &str {
+    let mut token = token;
     while let Some(stripped) = token.strip_suffix(['.', ',', ';', ':', '!', '?']) {
         token = stripped;
     }
@@ -87,6 +86,14 @@ fn strip_suffix(raw: &str) -> Option<(&str, usize)> {
             token = &token[..token.len() - 1];
         }
     }
+    token
+}
+
+/// Trims trailing prose punctuation, then strips a `:line[:col]` suffix.
+/// Returns the path part and the byte length of the mention including
+/// its suffix.
+fn strip_suffix(raw: &str) -> Option<(&str, usize)> {
+    let token = trim_trailing_punctuation(raw);
     if token.is_empty() {
         return None;
     }

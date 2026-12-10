@@ -124,7 +124,7 @@ fn paragraph(markup: &str) -> gtk::Label {
 pub fn connect_links(label: &gtk::Label) {
     label.connect_activate_link(|label, uri| {
         let window = label.root().and_downcast::<gtk::Window>();
-        if uri.starts_with("http://") || uri.starts_with("https://") {
+        if is_web_url(uri) {
             gtk::UriLauncher::new(uri).launch(window.as_ref(), None::<&gio::Cancellable>, |_| {});
         } else if let Some(path) = uri.strip_prefix(FILE_SCHEME) {
             reveal_in_file_manager(Path::new(path), window.as_ref());
@@ -167,7 +167,7 @@ fn reveal_native_macos(path: &Path) {
 }
 
 /// Whether `url` is a plain web URL we are willing to open.
-fn is_web_url(url: &str) -> bool {
+pub fn is_web_url(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
@@ -355,7 +355,7 @@ fn find_url_start(text: &str) -> Option<usize> {
     let mut from = 0;
     while let Some(p) = text[from..].find("http") {
         let pos = from + p;
-        if text[pos..].starts_with("http://") || text[pos..].starts_with("https://") {
+        if is_web_url(&text[pos..]) {
             return Some(pos);
         }
         from = pos + 4;
@@ -367,17 +367,7 @@ fn find_url_start(text: &str) -> Option<usize> {
 /// trims trailing punctuation that likely belongs to the sentence.
 fn url_end(text: &str) -> usize {
     let raw = text.find(char::is_whitespace).unwrap_or(text.len());
-    let mut url = &text[..raw];
-    while let Some(stripped) = url.strip_suffix(['.', ',', ';', ':', '!', '?']) {
-        url = stripped;
-    }
-    // Drop unmatched closing brackets/quotes: "(see https://x.y)" etc.
-    for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
-        while url.ends_with(close) && url.matches(close).count() > url.matches(open).count() {
-            url = &url[..url.len() - 1];
-        }
-    }
-    url.len()
+    file_paths::trim_trailing_punctuation(&text[..raw]).len()
 }
 
 #[cfg(test)]
