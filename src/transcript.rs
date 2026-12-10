@@ -143,6 +143,19 @@ fn attach_result(items: &mut [Item], call_id: &str, output: &str, is_error: bool
     }
 }
 
+/// Long tool output shown inline before the reader asks for the rest.
+pub const OUTPUT_PREVIEW_LINES: usize = 12;
+
+/// The first lines of a tool's output and how many were held back.
+pub fn output_preview(output: &str) -> (String, usize) {
+    let lines: Vec<&str> = output.lines().collect();
+    if lines.len() <= OUTPUT_PREVIEW_LINES {
+        return (output.to_string(), 0);
+    }
+    let hidden = lines.len() - OUTPUT_PREVIEW_LINES;
+    (lines[..OUTPUT_PREVIEW_LINES].join("\n"), hidden)
+}
+
 /// First non-empty line, squeezed to at most 90 characters.
 pub fn first_line(text: &str) -> String {
     let line = text
@@ -236,6 +249,17 @@ mod tests {
         let items = items(&events);
         let Item::Run(run) = &items[0] else { panic!("expected a run") };
         assert_eq!(run.summary(), "Ran 1 tool · 1 failed");
+    }
+
+    #[test]
+    fn long_output_is_previewed_with_a_hidden_line_count() {
+        let long = (1..=30).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n");
+        let (preview, hidden) = output_preview(&long);
+        assert_eq!(hidden, 30 - OUTPUT_PREVIEW_LINES);
+        assert!(preview.starts_with("line 1\n"));
+        assert!(preview.ends_with("line 12"));
+        let (whole, hidden) = output_preview("short");
+        assert_eq!((whole.as_str(), hidden), ("short", 0));
     }
 
     #[test]

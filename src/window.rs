@@ -402,15 +402,46 @@ fn call_widget(call: &transcript::Call) -> gtk::Widget {
         body.append(&mono_label(&call.call.args_json));
     }
     if !call.output.is_empty() {
-        let output = mono_label(&call.output);
-        output.add_css_class("tool-output");
-        if call.is_error {
-            output.add_css_class("error");
-        }
-        body.append(&output);
+        body.append(&output_widget(&call.output, call.is_error));
     }
     expander.set_child(Some(&body));
     expander.upcast()
+}
+
+/// Tool output: long text starts as a preview with a "show all" button.
+fn output_widget(output: &str, is_error: bool) -> gtk::Widget {
+    let (preview, hidden) = transcript::output_preview(output);
+    if hidden == 0 {
+        let label = mono_label(output);
+        label.add_css_class("tool-output");
+        if is_error {
+            label.add_css_class("error");
+        }
+        return label.upcast();
+    }
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let label = mono_label(&preview);
+    label.add_css_class("tool-output");
+    if is_error {
+        label.add_css_class("error");
+    }
+    let more = gtk::Button::builder()
+        .label(format!("Show all · {hidden} more lines"))
+        .css_classes(["flat", "caption"])
+        .halign(gtk::Align::Start)
+        .build();
+    {
+        let label2 = label.clone();
+        let more2 = more.clone();
+        let full = output.to_string();
+        more.connect_clicked(move |_| {
+            label2.set_label(&full);
+            more2.set_visible(false);
+        });
+    }
+    outer.append(&label);
+    outer.append(&more);
+    outer.upcast()
 }
 
 /// A failed call, shown under its folded run so errors always surface.
@@ -423,8 +454,11 @@ fn error_row(call: &transcript::Call) -> gtk::Widget {
         .label(label)
         .css_classes(["error"])
         .build();
-    let output = mono_label(if call.output.is_empty() { "(no output)" } else { &call.output });
-    output.add_css_class("tool-output");
+    let output = if call.output.is_empty() {
+        mono_label("(no output)").upcast()
+    } else {
+        output_widget(&call.output, true)
+    };
     expander.set_child(Some(&output));
     expander.upcast()
 }
