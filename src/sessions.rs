@@ -25,6 +25,9 @@ pub struct Session {
     pub title: String,
     /// Lowercased user + assistant text, for substring search.
     haystack: String,
+    /// The parsed conversation, kept so switching views or filters never
+    /// re-reads the file.
+    events: Vec<Event>,
 }
 
 impl Session {
@@ -72,7 +75,7 @@ impl Session {
 
 /// One entry of the full conversation, in file order. This is the raw
 /// material for the transcript view; grouping into turns happens later.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Event {
     /// A user prompt: text plus how many images were attached.
     Prompt { text: String, images: usize },
@@ -104,21 +107,9 @@ pub struct ToolCall {
 }
 impl Session {
     /// Every conversation event in order, with results paired to calls and
-    /// each turn's final answer marked. Metadata entries stay out.
-    pub fn events(&self) -> Vec<Event> {
-        let Ok(file) = fs::File::open(&self.path) else {
-            return Vec::new();
-        };
-        let mut events = Vec::new();
-        for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
-            let Ok(line) = line else { break };
-            let Some(Entry::Message { message }) = parse_line(&line) else {
-                continue;
-            };
-            push_message_events(&mut events, &message);
-        }
-        mark_final_answers(&mut events);
-        events
+    /// each turn's final answer marked. Parsed once at load.
+    pub fn events(&self) -> &[Event] {
+        &self.events
     }
 }
 /// Appends the events one message contributes, if any.
@@ -314,6 +305,7 @@ pub fn load(path: &Path) -> Option<Session> {
     let mut timestamp = String::new();
     let mut title = String::new();
     let mut haystack = String::new();
+    let mut events = Vec::new();
     for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
         let Ok(line) = line else { break };
         match parse_line(&line)? {
@@ -325,6 +317,7 @@ pub fn load(path: &Path) -> Option<Session> {
                 timestamp = t;
             }
             Entry::Message { message } => {
+                push_message_events(&mut events, &message);
                 if message.role != "user" && message.role != "assistant" {
                     continue;
                 }
@@ -338,6 +331,7 @@ pub fn load(path: &Path) -> Option<Session> {
             Entry::Other => {}
         }
     }
+    mark_final_answers(&mut events);
     if timestamp.is_empty() || title.is_empty() {
         return None;
     }
@@ -347,6 +341,7 @@ pub fn load(path: &Path) -> Option<Session> {
         timestamp,
         title,
         haystack,
+        events,
     })
 }
 

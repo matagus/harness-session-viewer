@@ -510,7 +510,7 @@ impl Ui {
     /// runs folded into one expandable summary line.
     fn render_transcript(&self, session: &sessions::Session, filters: &Filters) {
         self.clear_jumps();
-        let items = transcript::items(&session.events());
+        let items = transcript::items(session.events());
         if self.rebuild_tool_checks(&transcript::tool_names(&items), filters)
             && let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade())
         {
