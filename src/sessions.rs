@@ -38,38 +38,16 @@ impl Session {
     }
 
     /// The model's final answers, one per turn, in order, as raw markdown.
-    /// Assistant texts that precede further work in the same turn (progress
-    /// narration between tool calls) are superseded by the turn's last text.
+    /// `mark_final_answers` already picked each turn's last non-empty text
+    /// when the session was parsed, so this just collects those.
     pub fn replies(&self) -> Vec<String> {
-        let Ok(file) = fs::File::open(&self.path) else {
-            return Vec::new();
-        };
-        let mut replies = Vec::new();
-        let mut pending: Option<String> = None;
-        for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
-            let Ok(line) = line else { break };
-            let Some(Entry::Message { message }) = parse_line(&line) else {
-                continue;
-            };
-            match message.role.as_str() {
-                "assistant" => {
-                    let text = message.text();
-                    if !text.trim().is_empty() {
-                        pending = Some(text);
-                    }
-                }
-                "user" => {
-                    if let Some(reply) = pending.take() {
-                        replies.push(reply);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(reply) = pending {
-            replies.push(reply);
-        }
-        replies
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Text { text, final_answer: true } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
     }
 }
 
