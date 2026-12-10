@@ -138,14 +138,32 @@ const FILE_SCHEME: &str = "hsv-file:";
 
 /// Reveals `path` in Finder/the file manager: files open their containing
 /// folder with the file selected, directories open directly.
-fn reveal_in_file_manager(path: &Path, window: Option<&gtk::Window>) {
-    let file = gio::File::for_path(path);
-    let launcher = gtk::FileLauncher::new(Some(&file));
-    if path.is_dir() {
-        launcher.launch(window, None::<&gio::Cancellable>, |_| {});
-    } else {
-        launcher.open_containing_folder(window, None::<&gio::Cancellable>, |_| {});
+fn reveal_in_file_manager(path: &Path, _window: Option<&gtk::Window>) {
+    // GTK's launchers go through the OpenURI portal, which needs a D-Bus
+    // session bus — absent on stock macOS (no machine-id). Use the native
+    // tools there; portals stay the default on Linux.
+    #[cfg(target_os = "macos")]
+    reveal_native_macos(path);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let file = gio::File::for_path(path);
+        let launcher = gtk::FileLauncher::new(Some(&file));
+        if path.is_dir() {
+            launcher.launch(_window, None::<&gio::Cancellable>, |_| {});
+        } else {
+            launcher.open_containing_folder(_window, None::<&gio::Cancellable>, |_| {});
+        }
     }
+}
+
+/// `open -R` reveals a file in Finder; directories open directly.
+#[cfg(target_os = "macos")]
+fn reveal_native_macos(path: &Path) {
+    let mut cmd = std::process::Command::new("open");
+    if !path.is_dir() {
+        cmd.arg("-R");
+    }
+    let _ = cmd.arg(path).spawn();
 }
 
 /// Whether `url` is a plain web URL we are willing to open.
