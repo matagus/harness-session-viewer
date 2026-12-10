@@ -3,8 +3,10 @@
 //! Sessions are JSONL files under `~/.pi/agent/sessions/<encoded-cwd>/`. Each
 //! line is an entry; the ones that matter here are `message` entries whose
 //! inner role is `user` or `assistant`. Everything else (tool calls, tool
-//! results, thinking blocks) is skipped: the viewer only shows what the model
-//! answered, but searches both sides of the conversation.
+//! results, thinking blocks) is skipped. Within a turn (the stretch between
+//! two user prompts) only the last assistant text is kept: the progress
+//! narration between tool calls is dropped, the final answer is shown.
+//! Search still covers both sides of the conversation.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,25 +34,37 @@ impl Session {
         q.split_whitespace().all(|word| self.haystack.contains(word))
     }
 
-    /// The model's replies, in order, as raw markdown.
+    /// The model's final answers, one per turn, in order, as raw markdown.
+    /// Assistant texts that precede further work in the same turn (progress
+    /// narration between tool calls) are superseded by the turn's last text.
     pub fn replies(&self) -> Vec<String> {
         let Ok(file) = fs::File::open(&self.path) else {
             return Vec::new();
         };
         let mut replies = Vec::new();
+        let mut pending: Option<String> = None;
         for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
             let Ok(line) = line else { break };
-            let Some(entry) = parse_line(&line) else {
+            let Some(Entry::Message { message }) = parse_line(&line) else {
                 continue;
             };
-            if let Entry::Message { message } = entry
-                && message.role == "assistant"
-            {
-                let text = message.text();
-                if !text.trim().is_empty() {
-                    replies.push(text);
+            match message.role.as_str() {
+                "assistant" => {
+                    let text = message.text();
+                    if !text.trim().is_empty() {
+                        pending = Some(text);
+                    }
                 }
+                "user" => {
+                    if let Some(reply) = pending.take() {
+                        replies.push(reply);
+                    }
+                }
+                _ => {}
             }
+        }
+        if let Some(reply) = pending {
+            replies.push(reply);
         }
         replies
     }
@@ -218,8 +232,10 @@ mod tests {
         "{\"type\":\"session\",\"version\":3,\"id\":\"x\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/tmp/proj\"}\n",
         "{\"type\":\"model_change\",\"modelId\":\"m\"}\n",
         "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Fix the bug\\nplease\"}]}}\n",
-        "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\"},{\"type\":\"text\",\"text\":\"Done **fixing**.\"},{\"type\":\"toolCall\",\"name\":\"bash\"}]}}\n",
+        "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\"},{\"type\":\"text\",\"text\":\"Let me look at the bug.\"},{\"type\":\"toolCall\",\"name\":\"bash\"}]}}\n",
         "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"content\":[{\"type\":\"text\",\"text\":\"output\"}]}}\n",
+        "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Done **fixing**.\"}]}}\n",
+        "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Now add a test\"}]}}\n",
         "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Second reply.\"}]}}\n",
     );
 
@@ -244,9 +260,29 @@ mod tests {
     }
 
     #[test]
-    fn replies_skip_thinking_tools_and_results() {
+    fn replies_keep_only_the_final_answer_of_each_turn() {
         let s = load(&sample_file()).unwrap();
+        // "Let me look at the bug." is narration before a tool call in the
+        // first turn; only "Done **fixing**." survives from that turn.
         assert_eq!(s.replies(), ["Done **fixing**.", "Second reply."]);
+    }
+
+    #[test]
+    fn trailing_turn_without_a_new_prompt_is_kept() {
+        let dir = sample_file().parent().unwrap().to_path_buf();
+        let path = dir.join("trailing.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                "{\"type\":\"session\",\"timestamp\":\"t\",\"cwd\":\"/tmp\"}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"final\"}]}}\n",
+            ),
+        )
+        .unwrap();
+        let s = load(&path).unwrap();
+        assert_eq!(s.replies(), ["final"]);
     }
 
     #[test]
