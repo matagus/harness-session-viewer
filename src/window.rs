@@ -10,6 +10,7 @@ use libadwaita::prelude::*;
 use harness_session_viewer::{markdown_view, paths, sessions};
 
 use crate::shell::Shell;
+use crate::transcript::{self, Item};
 
 /// Accent used for reply separators and the code tint; follows light/dark.
 const CSS: &str = "
@@ -25,6 +26,15 @@ const CSS: &str = "
 .md-table .md-cell.heading { font-weight: bold; }
 .reply-separator { margin: 6px 0; }
 .reply-separator trough { min-height: 2px; }
+.prompt-heading {
+  border-left: 3px solid alpha(@accent_color, 0.55);
+  padding-left: 10px;
+}
+.tool-output {
+  background: alpha(@accent_color, 0.07);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
 ";
 
 /// Mutable data behind the widgets.
@@ -32,6 +42,8 @@ struct State {
     all: Vec<sessions::Session>,
     /// Indices into `all`, in sidebar order.
     shown: Vec<usize>,
+    /// The session the reader is showing, if any.
+    current: Option<usize>,
 }
 
 /// The widgets we touch after construction.
@@ -46,6 +58,7 @@ struct Ui {
     project_filter: gtk::DropDown,
     projects: Vec<String>,
     title: adw::WindowTitle,
+    mode: adw::ToggleGroup,
 }
 
 /// Shows the app window, or brings the existing one forward.
@@ -77,14 +90,16 @@ fn install_css() {
     );
 }
 
-fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
-    // Sidebar: search on top, project filter under it, then the list.
+/// The sidebar: search, project filter, session list.
+fn build_sidebar(projects: &[String]) -> (adw::ToolbarView, gtk::SearchEntry, gtk::DropDown, gtk::ListBox) {
+    // Search on top, project filter under it, then the list.
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search conversations")
         .hexpand(true)
         .build();
     let mut items = vec!["All projects".to_string()];
     items.extend(projects.iter().cloned());
+
     let project_filter = gtk::DropDown::from_strings(
         &items.iter().map(String::as_str).collect::<Vec<_>>(),
     );
@@ -115,6 +130,11 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
     let sidebar_toolbar = adw::ToolbarView::new();
     sidebar_toolbar.add_top_bar(&sidebar_header);
     sidebar_toolbar.set_content(Some(&sidebar_box));
+    (sidebar_toolbar, search, project_filter, list)
+}
+
+fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
+    let (sidebar_toolbar, search, project_filter, list) = build_sidebar(&projects);
 
     // Reader: replies stacked in a scrollable column.
     let reader = gtk::Box::builder()
@@ -141,8 +161,25 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
     content_stack.add_named(&reader_scroll, Some("reader"));
 
     let title = adw::WindowTitle::new("Session Viewer", "");
+    // Answers keeps the calm replies-only reading; Transcript shows the
+    // whole conversation with tool activity folded.
+    let mode = adw::ToggleGroup::builder()
+        .tooltip_text("What the reader shows")
+        .build();
+    let answers = adw::Toggle::builder()
+        .name("answers")
+        .label("Answers")
+        .build();
+    let transcript_toggle = adw::Toggle::builder()
+        .name("transcript")
+        .label("Transcript")
+        .build();
+    mode.add(answers);
+    mode.add(transcript_toggle);
+    mode.set_active_name(Some("answers"));
     let content_header = adw::HeaderBar::new();
     content_header.set_title_widget(Some(&title));
+    content_header.pack_end(&mode);
     let content_toolbar = adw::ToolbarView::new();
     content_toolbar.add_top_bar(&content_header);
     content_toolbar.set_content(Some(&content_stack));
@@ -161,6 +198,7 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
         state: RefCell::new(State {
             shown: Vec::new(),
             all,
+            current: None,
         }),
         list,
         reader,
@@ -170,6 +208,7 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
         project_filter,
         projects,
         title,
+        mode,
     }
 }
 
@@ -203,11 +242,35 @@ impl Ui {
 
     /// Shows the replies of `index` (into `all`) in the reader.
     fn show_session(&self, index: usize) {
+        self.state.borrow_mut().current = Some(index);
+        self.render_reader();
+    }
+
+    /// Fills the reader from the current session and view mode.
+    fn render_reader(&self) {
         let state = self.state.borrow();
+        let Some(index) = state.current else { return };
         let session = &state.all[index];
         while let Some(child) = self.reader.first_child() {
             self.reader.remove(&child);
         }
+        if self.mode.active_name().as_deref() == Some("transcript") {
+            self.render_transcript(session);
+        } else {
+            self.render_answers(session);
+        }
+        self.title.set_title(&session.title);
+        self.title.set_subtitle(&format!(
+            "{} · {}",
+            session.cwd,
+            session.timestamp.get(..10).unwrap_or(&session.timestamp)
+        ));
+        self.content_stack.set_visible_child_name("reader");
+        self.reader_scroll.vadjustment().set_value(0.0);
+    }
+
+    /// The calm view: each turn's final answer, separated by rules.
+    fn render_answers(&self, session: &sessions::Session) {
         let replies = session.replies();
         for (n, reply) in replies.iter().enumerate() {
             if n > 0 {
@@ -227,17 +290,154 @@ impl Ui {
                     .build(),
             );
         }
-        self.title.set_title(&session.title);
-        self.title.set_subtitle(&format!(
-            "{} · {}",
-            session.cwd,
-            session.timestamp.get(..10).unwrap_or(&session.timestamp)
-        ));
-        self.content_stack.set_visible_child_name("reader");
-        self.reader_scroll
-            .vadjustment()
-            .set_value(0.0);
     }
+
+    /// The full conversation: prompts as headings, prose as markdown, tool
+    /// runs folded into one expandable summary line.
+    fn render_transcript(&self, session: &sessions::Session) {
+        let items = transcript::items(&session.events());
+        for item in &items {
+            let widget = match item {
+                Item::Prompt { text, images } => prompt_widget(text, *images),
+                Item::Thinking { text } => thinking_widget(text),
+                Item::Text { text, .. } => {
+                    let block = gtk::Box::new(gtk::Orientation::Vertical, 10);
+                    markdown_view::render_into(&block, text);
+                    block.upcast()
+                }
+                Item::Run(run) => run_widget(run),
+            };
+            self.reader.append(&widget);
+        }
+        if items.is_empty() {
+            self.reader.append(
+                &gtk::Label::builder()
+                    .label("This session has no conversation yet.")
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+        }
+    }
+}
+
+/// The user's prompt as a heading, with an image count when attached.
+fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
+    let block = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .css_classes(["prompt-heading"])
+        .margin_top(10)
+        .build();
+    let mut label = format!("You · {}", transcript::first_line(text));
+    if images > 0 {
+        label.push_str(&format!(" · {images} image{}", if images == 1 { "" } else { "s" }));
+    }
+    block.append(
+        &gtk::Label::builder()
+            .label(label)
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["heading"])
+            .build(),
+    );
+    block.upcast()
+}
+
+/// Reasoning, folded away until asked for.
+fn thinking_widget(text: &str) -> gtk::Widget {
+    let expander = gtk::Expander::builder()
+        .label("💭 Thinking")
+        .css_classes(["dim-label"])
+        .build();
+    let body = gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .selectable(true)
+        .css_classes(["dim-label"])
+        .build();
+    expander.set_child(Some(&body));
+    expander.upcast()
+}
+
+/// A run of tool calls behind one summary line; failed calls stay visible
+/// underneath even while the run is folded.
+fn run_widget(run: &transcript::Run) -> gtk::Widget {
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let expander = gtk::Expander::builder().label(run.summary()).build();
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_start(12)
+        .build();
+    for call in &run.calls {
+        body.append(&call_widget(call));
+    }
+    expander.set_child(Some(&body));
+    outer.append(&expander);
+    // Errors are never hidden by a fold.
+    for call in run.calls.iter().filter(|c| c.is_error) {
+        outer.append(&error_row(call));
+    }
+    outer.upcast()
+}
+
+/// One call inside an expanded run: name and key argument on the label,
+/// arguments and output in the body.
+fn call_widget(call: &transcript::Call) -> gtk::Widget {
+    let mut label = format!("⚙ {}", call.call.name);
+    if !call.call.key_arg.is_empty() {
+        label.push_str(&format!(" · {}", call.call.key_arg));
+    }
+    if let Some(ms) = call.duration_ms {
+        label.push_str(&format!(" · {}", transcript::human_ms(ms)));
+    }
+    let expander = gtk::Expander::builder().label(label).build();
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_start(12)
+        .build();
+    if !call.call.args_json.is_empty() && call.call.args_json != "{}" {
+        body.append(&mono_label(&call.call.args_json));
+    }
+    if !call.output.is_empty() {
+        let output = mono_label(&call.output);
+        output.add_css_class("tool-output");
+        if call.is_error {
+            output.add_css_class("error");
+        }
+        body.append(&output);
+    }
+    expander.set_child(Some(&body));
+    expander.upcast()
+}
+
+/// A failed call, shown under its folded run so errors always surface.
+fn error_row(call: &transcript::Call) -> gtk::Widget {
+    let mut label = format!("✗ {} failed", call.call.name);
+    if !call.call.key_arg.is_empty() {
+        label.push_str(&format!(" · {}", call.call.key_arg));
+    }
+    let expander = gtk::Expander::builder()
+        .label(label)
+        .css_classes(["error"])
+        .build();
+    let output = mono_label(if call.output.is_empty() { "(no output)" } else { &call.output });
+    output.add_css_class("tool-output");
+    expander.set_child(Some(&output));
+    expander.upcast()
+}
+
+/// Monospace, selectable, wrapping text for arguments and tool output.
+fn mono_label(text: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .wrap(true)
+        .selectable(true)
+        .css_classes(["monospace", "caption"])
+        .build()
 }
 
 /// One sidebar row: first prompt, then date and project basename.
@@ -284,6 +484,10 @@ fn connect_signals(ui: &Rc<Ui>) {
         let ui2 = ui.clone();
         ui.project_filter
             .connect_selected_notify(move |_| ui2.refresh_list());
+    }
+    {
+        let ui2 = ui.clone();
+        ui.mode.connect_active_name_notify(move |_| ui2.render_reader());
     }
     {
         let ui2 = ui.clone();

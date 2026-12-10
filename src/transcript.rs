@@ -1,0 +1,247 @@
+//! Turning a session's events into display items: turns headed by the user
+//! prompt, runs of tool calls folded into one summary line, thinking kept
+//! aside. The window renders these; the grouping rules live here.
+use harness_session_viewer::sessions::{Event, ToolCall};
+
+/// One tool call paired with its result (when the result exists).
+#[derive(Debug, Clone)]
+pub struct Call {
+    pub call: ToolCall,
+    pub output: String,
+    pub is_error: bool,
+    /// Whether a result has arrived (even an empty one).
+    pub answered: bool,
+    /// Wall time between call and result, when both carry timestamps.
+    pub duration_ms: Option<i64>,
+}
+
+/// A stretch of consecutive tool activity between prose.
+#[derive(Debug, Clone)]
+pub struct Run {
+    pub calls: Vec<Call>,
+}
+
+impl Run {
+    /// How many calls ended in an error.
+    pub fn failures(&self) -> usize {
+        self.calls.iter().filter(|c| c.is_error).count()
+    }
+
+    /// Total measured wall time, if any call had a measurable duration.
+    pub fn duration_ms(&self) -> Option<i64> {
+        let mut total = 0i64;
+        let mut any = false;
+        for call in &self.calls {
+            if let Some(ms) = call.duration_ms {
+                total += ms;
+                any = true;
+            }
+        }
+        any.then_some(total)
+    }
+
+    /// The one-line fold label: "Ran 5 tools · 2 failed · 40s".
+    pub fn summary(&self) -> String {
+        let n = self.calls.len();
+        let mut label = format!("Ran {n} tool{}", if n == 1 { "" } else { "s" });
+        let failures = self.failures();
+        if failures > 0 {
+            label.push_str(&format!(" · {failures} failed"));
+        }
+        if let Some(ms) = self.duration_ms() {
+            label.push_str(&format!(" · {}", human_ms(ms)));
+        }
+        label
+    }
+}
+
+/// One renderable piece of the transcript, in order.
+#[derive(Debug, Clone)]
+pub enum Item {
+    Prompt { text: String, images: usize },
+    Thinking { text: String },
+    /// Assistant prose; `final_answer` texts are what the Answers view shows.
+    Text {
+        text: String,
+        #[allow(dead_code)] // read once narration filtering lands
+        final_answer: bool,
+    },
+    Run(Run),
+}
+
+/// Groups events into display items. Calls collect into a run until prose,
+/// thinking or the next prompt breaks the streak; results attach to their
+/// call by id, falling back to the oldest unanswered call.
+pub fn items(events: &[Event]) -> Vec<Item> {
+    let mut items: Vec<Item> = Vec::new();
+    for event in events {
+        match event {
+            Event::Prompt { text, images } => items.push(Item::Prompt {
+                text: text.clone(),
+                images: *images,
+            }),
+            Event::Thinking { text } => items.push(Item::Thinking { text: text.clone() }),
+            Event::Text { text, final_answer } => items.push(Item::Text {
+                text: text.clone(),
+                final_answer: *final_answer,
+            }),
+            Event::Call(call) => {
+                let new_call = Call {
+                    call: call.clone(),
+                    output: String::new(),
+                    is_error: false,
+                    answered: false,
+                    duration_ms: None,
+                };
+                if let Some(Item::Run(run)) = items.last_mut() {
+                    run.calls.push(new_call);
+                } else {
+                    items.push(Item::Run(Run {
+                        calls: vec![new_call],
+                    }));
+                }
+            }
+            Event::ToolResult {
+                call_id,
+                output,
+                is_error,
+                timestamp,
+            } => attach_result(&mut items, call_id, output, *is_error, *timestamp),
+        }
+    }
+    items
+}
+
+/// Finds the call this result belongs to and fills in its outcome.
+fn attach_result(items: &mut [Item], call_id: &str, output: &str, is_error: bool, timestamp: i64) {
+    let mut fallback: Option<&mut Call> = None;
+    let mut found: Option<&mut Call> = None;
+    for item in items.iter_mut().rev() {
+        let Item::Run(run) = item else { continue };
+        for call in run.calls.iter_mut().rev() {
+            if call.answered {
+                continue;
+            }
+            if call.call.id == call_id && !call_id.is_empty() {
+                found = Some(call);
+                break;
+            }
+            // Keep overwriting: the last one seen is the oldest unanswered.
+            fallback = Some(call);
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    if let Some(call) = found.or(fallback) {
+        call.output = output.to_string();
+        call.is_error = is_error;
+        call.answered = true;
+        if timestamp > 0 && call.call.timestamp > 0 && timestamp >= call.call.timestamp {
+            call.duration_ms = Some(timestamp - call.call.timestamp);
+        }
+    }
+}
+
+/// First non-empty line, squeezed to at most 90 characters.
+pub fn first_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("(empty)");
+    let mut out: String = line.chars().take(90).collect();
+    if line.chars().count() > 90 {
+        out.push('…');
+    }
+    out
+}
+
+/// Milliseconds as a short human duration: "800ms", "12s", "2m 05s".
+pub fn human_ms(ms: i64) -> String {
+    if ms < 1000 {
+        return format!("{ms}ms");
+    }
+    let secs = ms / 1000;
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(id: &str, name: &str, ts: i64) -> Event {
+        Event::Call(ToolCall {
+            id: id.into(),
+            name: name.into(),
+            key_arg: String::new(),
+            args_json: String::new(),
+            timestamp: ts,
+        })
+    }
+
+    fn result(id: &str, output: &str, is_error: bool, ts: i64) -> Event {
+        Event::ToolResult {
+            call_id: id.into(),
+            output: output.into(),
+            is_error,
+            timestamp: ts,
+        }
+    }
+
+    #[test]
+    fn consecutive_calls_fold_into_one_run_until_prose_breaks_it() {
+        let events = [
+            call("a", "read", 0),
+            result("a", "file", false, 0),
+            call("b", "bash", 0),
+            result("b", "ok", false, 0),
+            Event::Text { text: "done".into(), final_answer: true },
+            call("c", "edit", 0),
+        ];
+        let items = items(&events);
+        assert!(matches!(&items[0], Item::Run(r) if r.calls.len() == 2));
+        assert!(matches!(&items[1], Item::Text { .. }));
+        assert!(matches!(&items[2], Item::Run(r) if r.calls.len() == 1));
+    }
+
+    #[test]
+    fn results_pair_by_id_and_measure_duration() {
+        let events = [call("a", "bash", 100), call("b", "read", 200), result("b", "text", false, 900), result("a", "boom", true, 500)];
+        let items = items(&events);
+        let Item::Run(run) = &items[0] else { panic!("expected a run") };
+        assert_eq!(run.calls[0].output, "boom");
+        assert!(run.calls[0].is_error);
+        assert_eq!(run.calls[0].duration_ms, Some(400));
+        assert_eq!(run.calls[1].duration_ms, Some(700));
+        assert_eq!(run.summary(), "Ran 2 tools · 1 failed · 1s");
+    }
+
+    #[test]
+    fn missing_ids_fall_back_to_the_oldest_unanswered_call() {
+        let events = [call("", "bash", 0), call("", "read", 0), result("", "first", false, 0)];
+        let items = items(&events);
+        let Item::Run(run) = &items[0] else { panic!("expected a run") };
+        assert_eq!(run.calls[0].output, "first");
+        assert!(run.calls[1].output.is_empty());
+    }
+
+    #[test]
+    fn summaries_count_failures_and_skip_unknown_durations() {
+        let events = [call("a", "bash", 0), result("a", "x", true, 0)];
+        let items = items(&events);
+        let Item::Run(run) = &items[0] else { panic!("expected a run") };
+        assert_eq!(run.summary(), "Ran 1 tool · 1 failed");
+    }
+
+    #[test]
+    fn durations_read_like_a_stopwatch() {
+        assert_eq!(human_ms(800), "800ms");
+        assert_eq!(human_ms(12_000), "12s");
+        assert_eq!(human_ms(125_000), "2m 05s");
+    }
+}
