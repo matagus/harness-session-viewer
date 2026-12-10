@@ -1,6 +1,7 @@
 # Harness Session Viewer
 
-A small desktop app (GTK4 + libadwaita) for browsing the sessions your coding
+A small desktop app ([GTK4](https://gtk.org) +
+[libadwaita](https://gnome.pages.gitlab.gnome.org/libadwaita/)) for browsing the sessions your coding
 agent harness leaves on disk. [Pi](https://pi.dev) is supported today; more
 harnesses are coming.
 
@@ -20,7 +21,7 @@ harnesses are coming.
   in your browser, file paths reveal the file in your file manager.
 - **Delete sessions** from disk via the session menu (with confirmation).
 - Follows the system light/dark style (on macOS, set Appearance to Light
-  or Dark — Auto isn't detected).
+  or Dark — [Auto isn't detected](https://gitlab.gnome.org/GNOME/libadwaita/-/blob/main/src/adw-settings-impl-macos.c)).
 
 ## Run (macOS)
 
@@ -28,6 +29,9 @@ harnesses are coming.
 brew install gtk4 libadwaita pkgconf
 cargo run --release
 ```
+
+Dependencies: [Homebrew](https://brew.sh), [Rust](https://rustup.rs), and
+[pkgconf](https://github.com/pkgconf/pkgconf).
 
 Pi sessions are read from `~/.pi/agent/sessions` (or
 `$PI_CODING_AGENT_DIR/sessions`).
