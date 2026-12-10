@@ -224,7 +224,11 @@ mod tests {
     );
 
     fn sample_file() -> PathBuf {
-        let dir = std::env::temp_dir().join("hsv-tests");
+        // A unique file per call: tests run in parallel and must not see
+        // each other's half-written samples.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("hsv-tests-{}-{n}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sample.jsonl");
         fs::write(&path, SAMPLE).unwrap();
