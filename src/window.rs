@@ -774,20 +774,15 @@ fn call_widget(call: &transcript::Call) -> gtk::Widget {
 /// Tool output: long text starts as a preview with a "show all" button.
 fn output_widget(output: &str, is_error: bool) -> gtk::Widget {
     let (preview, hidden) = transcript::output_preview(output);
-    if hidden == 0 {
-        let label = mono_label(output);
-        label.add_css_class("tool-output");
-        if is_error {
-            label.add_css_class("error");
-        }
-        return label.upcast();
-    }
-    let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let label = mono_label(&preview);
     label.add_css_class("tool-output");
     if is_error {
         label.add_css_class("error");
     }
+    if hidden == 0 {
+        return label.upcast();
+    }
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let more = gtk::Button::builder()
         .label(format!("Show all · {hidden} more lines"))
         .css_classes(["flat", "caption"])
