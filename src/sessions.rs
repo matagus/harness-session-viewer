@@ -70,6 +70,158 @@ impl Session {
     }
 }
 
+/// One entry of the full conversation, in file order. This is the raw
+/// material for the transcript view; grouping into turns happens later.
+#[derive(Debug)]
+pub enum Event {
+    /// A user prompt: text plus how many images were attached.
+    Prompt { text: String, images: usize },
+    /// Assistant reasoning ("thinking" block).
+    Thinking { text: String },
+    /// Assistant prose. `final_answer` marks the last text before the next
+    /// prompt — the same text the Answers view shows.
+    Text { text: String, final_answer: bool },
+    /// A tool invocation; its result arrives as a later `ToolResult`.
+    Call(ToolCall),
+    /// The outcome of an earlier call, matched by id when possible.
+    ToolResult {
+        call_id: String,
+        output: String,
+        is_error: bool,
+        timestamp: i64,
+    },
+}
+/// A tool invocation with the bits worth a one-line preview.
+#[derive(Debug, Clone)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    /// First meaningful argument (command, path, pattern…), squeezed.
+    pub key_arg: String,
+    /// All arguments, pretty-printed, for the expanded view.
+    pub args_json: String,
+    pub timestamp: i64,
+}
+impl Session {
+    /// Every conversation event in order, with results paired to calls and
+    /// each turn's final answer marked. Metadata entries stay out.
+    pub fn events(&self) -> Vec<Event> {
+        let Ok(file) = fs::File::open(&self.path) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
+            let Ok(line) = line else { break };
+            let Some(Entry::Message { message }) = parse_line(&line) else {
+                continue;
+            };
+            push_message_events(&mut events, &message);
+        }
+        mark_final_answers(&mut events);
+        events
+    }
+}
+/// Appends the events one message contributes, if any.
+fn push_message_events(events: &mut Vec<Event>, message: &Message) {
+    match message.role.as_str() {
+        "user" => {
+            let images = match &message.content {
+                Content::Blocks(blocks) => blocks
+                    .iter()
+                    .filter(|b| matches!(b, Block::Image))
+                    .count(),
+                _ => 0,
+            };
+            events.push(Event::Prompt {
+                text: message.text(),
+                images,
+            });
+        }
+        "assistant" => {
+            let Content::Blocks(blocks) = &message.content else {
+                let text = message.text();
+                if !text.trim().is_empty() {
+                    events.push(Event::Text {
+                        text,
+                        final_answer: false,
+                    });
+                }
+                return;
+            };
+            for block in blocks {
+                match block {
+                    Block::Text { text } if !text.trim().is_empty() => {
+                        events.push(Event::Text {
+                            text: text.clone(),
+                            final_answer: false,
+                        });
+                    }
+                    Block::Thinking { thinking } => events.push(Event::Thinking {
+                        text: thinking.clone(),
+                    }),
+                    Block::ToolCall {
+                        id,
+                        name,
+                        arguments,
+                    } => events.push(Event::Call(ToolCall {
+                        id: id.clone(),
+                        name: name.clone(),
+                        key_arg: key_argument(arguments),
+                        args_json: serde_json::to_string_pretty(arguments)
+                            .unwrap_or_default(),
+                        timestamp: message.timestamp,
+                    })),
+                    _ => {}
+                }
+            }
+        }
+        "toolResult" => events.push(Event::ToolResult {
+            call_id: message.tool_call_id.clone(),
+            output: message.text(),
+            is_error: message.is_error,
+            timestamp: message.timestamp,
+        }),
+        _ => {}
+    }
+}
+/// Flags the last non-empty assistant text before each prompt (and before
+/// the end of the session) as that turn's final answer.
+fn mark_final_answers(events: &mut [Event]) {
+    let mut pending: Option<usize> = None;
+    for i in 0..events.len() {
+        match &events[i] {
+            Event::Text { .. } => pending = Some(i),
+            Event::Prompt { .. } => {
+                if let Some(p) = pending.take()
+                    && let Event::Text { final_answer, .. } = &mut events[p]
+                {
+                    *final_answer = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(p) = pending
+        && let Event::Text { final_answer, .. } = &mut events[p]
+    {
+        *final_answer = true;
+    }
+}
+/// The argument most worth showing next to a tool name, squeezed to one
+/// short line. Falls back to the first string value in the object.
+fn key_argument(arguments: &serde_json::Value) -> String {
+    const PREFERRED: [&str; 6] = ["command", "path", "file_path", "pattern", "query", "code"];
+    let Some(map) = arguments.as_object() else {
+        return String::new();
+    };
+    let value = PREFERRED
+        .iter()
+        .filter_map(|key| map.get(*key))
+        .chain(map.values())
+        .find_map(|v| v.as_str())
+        .unwrap_or("");
+    first_line(value)
+}
 /// The entries we care about; anything else deserializes to `Other`.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type")]
@@ -92,6 +244,12 @@ struct Message {
     role: String,
     #[serde(default)]
     content: Content,
+    #[serde(default)]
+    timestamp: i64,
+    #[serde(default, rename = "toolCallId")]
+    tool_call_id: String,
+    #[serde(default, rename = "isError")]
+    is_error: bool,
 }
 
 /// Message content: a plain string (system) or a list of typed blocks.
@@ -109,6 +267,19 @@ enum Content {
 enum Block {
     #[serde(rename = "text")]
     Text { text: String },
+    #[serde(rename = "thinking")]
+    Thinking { thinking: String },
+    #[serde(rename = "toolCall")]
+    ToolCall {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        arguments: serde_json::Value,
+    },
+    #[serde(rename = "image")]
+    Image,
     #[serde(other)]
     Other,
 }
@@ -122,7 +293,7 @@ impl Message {
                 .iter()
                 .filter_map(|b| match b {
                     Block::Text { text } => Some(text.as_str()),
-                    Block::Other => None,
+                    _ => None,
                 })
                 .collect::<Vec<_>>()
                 .join("\n\n"),
@@ -295,6 +466,64 @@ mod tests {
         assert!(s.matches(""));
     }
 
+    #[test]
+    fn events_cover_prompts_thinking_calls_results_and_texts() {
+        let s = load(&sample_file()).unwrap();
+        let events = s.events();
+        let kinds: Vec<&str> = events
+            .iter()
+            .map(|e| match e {
+                Event::Prompt { .. } => "prompt",
+                Event::Thinking { .. } => "thinking",
+                Event::Text { .. } => "text",
+                Event::Call(_) => "call",
+                Event::ToolResult { .. } => "result",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            ["prompt", "thinking", "text", "call", "result", "text", "prompt", "text"]
+        );
+    }
+    #[test]
+    fn events_mark_only_the_last_text_of_each_turn_as_final() {
+        let s = load(&sample_file()).unwrap();
+        let events = s.events();
+        let finals: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Text { text, final_answer: true } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(finals, ["Done **fixing**.", "Second reply."]);
+    }
+    #[test]
+    fn tool_calls_carry_a_key_argument_and_results_carry_errors() {
+        let dir = sample_file().parent().unwrap().to_path_buf();
+        let path = dir.join("tools.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                "{\"type\":\"session\",\"timestamp\":\"t\",\"cwd\":\"/tmp\"}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"timestamp\":100,\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{\"command\":\"cargo test\"}}]}}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"isError\":true,\"timestamp\":900,\"content\":[{\"type\":\"text\",\"text\":\"boom\"}]}}\n",
+            ),
+        )
+        .unwrap();
+        let s = load(&path).unwrap();
+        let events = s.events();
+        let Some(Event::Call(call)) = events.get(1) else {
+            panic!("expected a call, got {:?}", events.get(1));
+        };
+        assert_eq!((call.id.as_str(), call.name.as_str(), call.key_arg.as_str()), ("c1", "bash", "cargo test"));
+        assert_eq!(call.timestamp, 100);
+        let Some(Event::ToolResult { call_id, output, is_error, timestamp }) = events.get(2) else {
+            panic!("expected a result");
+        };
+        assert_eq!((call_id.as_str(), output.as_str(), *is_error, *timestamp), ("c1", "boom", true, 900));
+    }
     #[test]
     fn string_content_and_unknown_entries_are_tolerated() {
         let entry = parse_line(
