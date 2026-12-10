@@ -9,6 +9,7 @@ use libadwaita::prelude::*;
 
 use harness_session_viewer::{markdown_view, paths, sessions};
 
+use crate::prefs::{self, Filters};
 use crate::shell::Shell;
 use crate::transcript::{self, Item};
 
@@ -44,6 +45,8 @@ struct State {
     shown: Vec<usize>,
     /// The session the reader is showing, if any.
     current: Option<usize>,
+    /// Which transcript parts are shown; persisted on change.
+    filters: Filters,
 }
 
 /// The widgets we touch after construction.
@@ -59,6 +62,8 @@ struct Ui {
     projects: Vec<String>,
     title: adw::WindowTitle,
     mode: adw::ToggleGroup,
+    chips: gtk::Box,
+    chip_buttons: [gtk::ToggleButton; 4],
 }
 
 /// Shows the app window, or brings the existing one forward.
@@ -180,8 +185,36 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
     let content_header = adw::HeaderBar::new();
     content_header.set_title_widget(Some(&title));
     content_header.pack_end(&mode);
+
+    // Filter chips under the header, only meaningful in Transcript mode.
+    let filters = prefs::load();
+    let chip_buttons = [
+        chip("Prompts", filters.prompts),
+        chip("Narration", filters.narration),
+        chip("Tools", filters.tools),
+        chip("Thinking", filters.thinking),
+    ];
+    let chips = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(12)
+        .margin_end(12)
+        .visible(false)
+        .build();
+    chips.append(
+        &gtk::Label::builder()
+            .label("Show:")
+            .css_classes(["dim-label", "caption"])
+            .build(),
+    );
+    for button in &chip_buttons {
+        chips.append(button);
+    }
     let content_toolbar = adw::ToolbarView::new();
     content_toolbar.add_top_bar(&content_header);
+    content_toolbar.add_top_bar(&chips);
     content_toolbar.set_content(Some(&content_stack));
 
     let split = adw::OverlaySplitView::builder()
@@ -199,6 +232,7 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
             shown: Vec::new(),
             all,
             current: None,
+            filters,
         }),
         list,
         reader,
@@ -209,7 +243,18 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
         projects,
         title,
         mode,
+        chips,
+        chip_buttons,
     }
+}
+
+/// One filter chip: a small pill-shaped toggle.
+fn chip(label: &str, active: bool) -> gtk::ToggleButton {
+    gtk::ToggleButton::builder()
+        .label(label)
+        .active(active)
+        .css_classes(["flat", "pill", "caption"])
+        .build()
 }
 
 impl Ui {
@@ -254,8 +299,10 @@ impl Ui {
         while let Some(child) = self.reader.first_child() {
             self.reader.remove(&child);
         }
-        if self.mode.active_name().as_deref() == Some("transcript") {
-            self.render_transcript(session);
+        let transcript_mode = self.mode.active_name().as_deref() == Some("transcript");
+        self.chips.set_visible(transcript_mode);
+        if transcript_mode {
+            self.render_transcript(session, state.filters);
         } else {
             self.render_answers(session);
         }
@@ -294,22 +341,29 @@ impl Ui {
 
     /// The full conversation: prompts as headings, prose as markdown, tool
     /// runs folded into one expandable summary line.
-    fn render_transcript(&self, session: &sessions::Session) {
+    fn render_transcript(&self, session: &sessions::Session, filters: Filters) {
         let items = transcript::items(&session.events());
+        let mut shown_any = false;
         for item in &items {
             let widget = match item {
-                Item::Prompt { text, images } => prompt_widget(text, *images),
-                Item::Thinking { text } => thinking_widget(text),
-                Item::Text { text, .. } => {
+                Item::Prompt { text, images } if filters.prompts => prompt_widget(text, *images),
+                Item::Thinking { text } if filters.thinking => thinking_widget(text),
+                // Final answers always show; the Narration chip controls
+                // only the progress prose between tool calls.
+                Item::Text { text, final_answer } if *final_answer || filters.narration => {
                     let block = gtk::Box::new(gtk::Orientation::Vertical, 10);
                     markdown_view::render_into(&block, text);
                     block.upcast()
                 }
-                Item::Run(run) => run_widget(run),
+                // Hidden tools still leave their one-line fold behind;
+                // errors are pinned by run_widget regardless.
+                Item::Run(run) => run_widget(run, filters.tools),
+                _ => continue,
             };
             self.reader.append(&widget);
+            shown_any = true;
         }
-        if items.is_empty() {
+        if !shown_any {
             self.reader.append(
                 &gtk::Label::builder()
                     .label("This session has no conversation yet.")
@@ -362,9 +416,12 @@ fn thinking_widget(text: &str) -> gtk::Widget {
 
 /// A run of tool calls behind one summary line; failed calls stay visible
 /// underneath even while the run is folded.
-fn run_widget(run: &transcript::Run) -> gtk::Widget {
+fn run_widget(run: &transcript::Run, expanded: bool) -> gtk::Widget {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    let expander = gtk::Expander::builder().label(run.summary()).build();
+    let expander = gtk::Expander::builder()
+        .label(run.summary())
+        .expanded(expanded)
+        .build();
     let body = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -522,6 +579,23 @@ fn connect_signals(ui: &Rc<Ui>) {
     {
         let ui2 = ui.clone();
         ui.mode.connect_active_name_notify(move |_| ui2.render_reader());
+    }
+    for (i, button) in ui.chip_buttons.iter().enumerate() {
+        let ui2 = ui.clone();
+        button.connect_toggled(move |b| {
+            let active = b.is_active();
+            {
+                let mut state = ui2.state.borrow_mut();
+                match i {
+                    0 => state.filters.prompts = active,
+                    1 => state.filters.narration = active,
+                    2 => state.filters.tools = active,
+                    _ => state.filters.thinking = active,
+                }
+                prefs::save(&state.filters);
+            }
+            ui2.render_reader();
+        });
     }
     {
         let ui2 = ui.clone();

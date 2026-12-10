@@ -61,11 +61,7 @@ pub enum Item {
     Prompt { text: String, images: usize },
     Thinking { text: String },
     /// Assistant prose; `final_answer` texts are what the Answers view shows.
-    Text {
-        text: String,
-        #[allow(dead_code)] // read once narration filtering lands
-        final_answer: bool,
-    },
+    Text { text: String, final_answer: bool },
     Run(Run),
 }
 

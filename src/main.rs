@@ -1,5 +1,6 @@
 //! Harness Session Viewer: search Pi Coding Agent sessions, read the replies.
 
+mod prefs;
 mod shell;
 mod transcript;
 mod window;
