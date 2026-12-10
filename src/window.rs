@@ -641,17 +641,20 @@ impl Ui {
                 // With Tools off the whole run disappears; otherwise hidden
                 // tools still leave their fold, and errors stay pinned.
                 Item::Run(run) if filters.tools => {
-                    let visible: Vec<&transcript::Call> = run
-                        .calls
-                        .iter()
-                        .filter(|c| !filters.hidden_tools.contains(&c.call.name))
-                        .collect();
-                    if visible.is_empty()
-                        || (filters.errors_only && !visible.iter().any(|c| c.is_error))
+                    let shown = transcript::Run {
+                        calls: run
+                            .calls
+                            .iter()
+                            .filter(|c| !filters.hidden_tools.contains(&c.call.name))
+                            .cloned()
+                            .collect(),
+                    };
+                    if shown.calls.is_empty()
+                        || (filters.errors_only && shown.failures() == 0)
                     {
                         continue;
                     }
-                    run_widget(&visible, filters.tools)
+                    run_widget(&shown)
                 }
                 _ => continue,
             };
@@ -714,15 +717,10 @@ fn thinking_widget(text: &str) -> gtk::Widget {
 
 /// A run of tool calls behind one summary line; failed calls stay visible
 /// underneath even while the run is folded.
-fn run_widget(visible: &[&transcript::Call], expanded: bool) -> gtk::Widget {
+fn run_widget(run: &transcript::Run) -> gtk::Widget {
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    let shown = transcript::Run {
-        calls: visible.iter().map(|c| (*c).clone()).collect(),
-    };
-    let summary = shown.summary();
     let expander = gtk::Expander::builder()
-        .label(summary)
-        .expanded(expanded)
+        .label(run.summary())
         .css_classes(["run-fold"])
         .build();
     let body = gtk::Box::builder()
@@ -730,13 +728,13 @@ fn run_widget(visible: &[&transcript::Call], expanded: bool) -> gtk::Widget {
         .spacing(6)
         .margin_start(12)
         .build();
-    for call in visible {
+    for call in &run.calls {
         body.append(&call_widget(call));
     }
     expander.set_child(Some(&body));
     outer.append(&expander);
     // Errors are never hidden by a fold.
-    for call in visible.iter().filter(|c| c.is_error) {
+    for call in run.calls.iter().filter(|c| c.is_error) {
         outer.append(&error_row(call));
     }
     outer.upcast()
