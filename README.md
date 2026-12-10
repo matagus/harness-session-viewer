@@ -19,7 +19,8 @@ harnesses are coming.
 - **Rich rendering**: markdown with framed code blocks and tables; URLs open
   in your browser, file paths reveal the file in your file manager.
 - **Delete sessions** from disk via the session menu (with confirmation).
-- Follows the system light/dark style.
+- Follows the system light/dark style (on macOS, set Appearance to Light
+  or Dark — Auto isn't detected).
 
 ## Run (macOS)
 
