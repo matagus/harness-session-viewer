@@ -382,8 +382,56 @@ pub fn projects(sessions: &[Session]) -> Vec<String> {
     cwds
 }
 
+/// True if a whitespace-delimited token looks like a pasted file path
+/// (`/abs/path`, `~/rel`, `./rel`, `../rel`), possibly shell-escaped.
+fn is_path_token(token: &str) -> bool {
+    token.starts_with('/')
+        || token.starts_with("~/")
+        || token.starts_with("./")
+        || token.starts_with("../")
+}
+
+/// Byte length of the shell-escaped path at the start of `s`, including
+/// any closing quote. Handles `\ `-escaped spaces and quoted paths, whose
+/// spaces would otherwise split into bogus tokens.
+fn escaped_path_len(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let quote = match bytes.first() {
+        Some(b'\'' | b'"') => Some(bytes[0]),
+        _ => None,
+    };
+    let mut i = usize::from(quote.is_some());
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' if i + 1 < bytes.len() => i += 2, // escaped char (e.g. `\ `)
+            b if Some(b) == quote => return i + 1,
+            b' ' | b'\t' | b'\n' | b'\r' if quote.is_none() => return i,
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// Drops leading file-path tokens (a dragged-in screenshot, say) so the
+/// title starts at the actual prompt. If nothing but paths remain, the
+/// original text is kept — a bare path is still better than "(empty)".
+fn strip_leading_paths(text: &str) -> &str {
+    let trimmed = text.trim_start();
+    let mut rest = trimmed;
+    loop {
+        let candidate = rest.trim_start_matches(['\'', '"']);
+        if !is_path_token(candidate) {
+            break;
+        }
+        let len = escaped_path_len(rest);
+        rest = rest[len..].trim_start();
+    }
+    if rest.is_empty() { trimmed } else { rest }
+}
+
 /// First non-empty line, squeezed to at most 90 characters.
 fn first_line(text: &str) -> String {
+    let text = strip_leading_paths(text);
     let line = text
         .lines()
         .map(str::trim)
@@ -525,6 +573,33 @@ mod tests {
         };
         assert_eq!((call_id.as_str(), output.as_str(), *is_error, *timestamp), ("c1", "boom", true, 900));
     }
+    #[test]
+    fn title_skips_leading_file_paths() {
+        // Unescaped path with spaces: only the leading `/…` token is dropped.
+        assert_eq!(
+            first_line("/Users/me/Desktop/Screenshot 2026-12-10 at 8.40.29 AM.png take a look at this"),
+            "2026-12-10 at 8.40.29 AM.png take a look at this"
+        );
+        // Shell-escaped path with spaces, then the real prompt.
+        assert_eq!(
+            first_line(r"/Users/me/Desktop/Screenshot\ 2026-12-10\ at\ 8.40.29\ AM.png why is this broken?"),
+            "why is this broken?"
+        );
+        // Quoted path with spaces.
+        assert_eq!(
+            first_line("\"/Users/me/Desktop/Screenshot 2026.png\" why is this broken?"),
+            "why is this broken?"
+        );
+        assert_eq!(first_line("~/notes.md ./a.rs summarize these"), "summarize these");
+        // Path on its own line: fall through to the next line.
+        assert_eq!(first_line("/tmp/data.csv\nwhat does this contain?"), "what does this contain?");
+        // Nothing but a path: keep it rather than showing "(empty)".
+        assert_eq!(first_line("/tmp/data.csv"), "/tmp/data.csv");
+        // Ordinary prompts are untouched, including ones mentioning paths later.
+        assert_eq!(first_line("Fix the bug in /tmp/x.rs"), "Fix the bug in /tmp/x.rs");
+        assert_eq!(first_line("Fix the bug"), "Fix the bug");
+    }
+
     #[test]
     fn string_content_and_unknown_entries_are_tolerated() {
         let entry = parse_line(
