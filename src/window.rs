@@ -64,6 +64,7 @@ struct Ui {
     mode: adw::ToggleGroup,
     chips: gtk::Box,
     chip_buttons: [gtk::ToggleButton; 4],
+    fold_all: gtk::Button,
 }
 
 /// Shows the app window, or brings the existing one forward.
@@ -186,32 +187,8 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
     content_header.set_title_widget(Some(&title));
     content_header.pack_end(&mode);
 
-    // Filter chips under the header, only meaningful in Transcript mode.
     let filters = prefs::load();
-    let chip_buttons = [
-        chip("Prompts", filters.prompts),
-        chip("Narration", filters.narration),
-        chip("Tools", filters.tools),
-        chip("Thinking", filters.thinking),
-    ];
-    let chips = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(6)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(12)
-        .margin_end(12)
-        .visible(false)
-        .build();
-    chips.append(
-        &gtk::Label::builder()
-            .label("Show:")
-            .css_classes(["dim-label", "caption"])
-            .build(),
-    );
-    for button in &chip_buttons {
-        chips.append(button);
-    }
+    let (chips, chip_buttons, fold_all) = build_chips(filters);
     let content_toolbar = adw::ToolbarView::new();
     content_toolbar.add_top_bar(&content_header);
     content_toolbar.add_top_bar(&chips);
@@ -245,7 +222,46 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
         mode,
         chips,
         chip_buttons,
+        fold_all,
     }
+}
+
+/// The filter chip row under the header, only shown in Transcript mode,
+/// with the expand/collapse-all control at its end.
+fn build_chips(filters: Filters) -> (gtk::Box, [gtk::ToggleButton; 4], gtk::Button) {
+    let chip_buttons = [
+        chip("Prompts", filters.prompts),
+        chip("Narration", filters.narration),
+        chip("Tools", filters.tools),
+        chip("Thinking", filters.thinking),
+    ];
+    let chips = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(6)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(12)
+        .margin_end(12)
+        .visible(false)
+        .build();
+    chips.append(
+        &gtk::Label::builder()
+            .label("Show:")
+            .css_classes(["dim-label", "caption"])
+            .build(),
+    );
+    for button in &chip_buttons {
+        chips.append(button);
+    }
+    let fold_all = gtk::Button::builder()
+        .label("Expand all")
+        .css_classes(["flat", "caption"])
+        .tooltip_text("Open or close every tool run and thinking fold")
+        .hexpand(true)
+        .halign(gtk::Align::End)
+        .build();
+    chips.append(&fold_all);
+    (chips, chip_buttons, fold_all)
 }
 
 /// One filter chip: a small pill-shaped toggle.
@@ -306,6 +322,7 @@ impl Ui {
         } else {
             self.render_answers(session);
         }
+        self.fold_all.set_label("Expand all");
         self.title.set_title(&session.title);
         self.title.set_subtitle(&format!(
             "{} · {}",
@@ -336,6 +353,25 @@ impl Ui {
                     .css_classes(["dim-label"])
                     .build(),
             );
+        }
+    }
+
+    /// Opens or closes run and thinking folds under `widget`. Individual
+    /// call folds inside a run are left as the reader set them.
+    fn set_folds_expanded(&self, widget: &gtk::Widget, expand: bool) {
+        if let Ok(expander) = widget.clone().downcast::<gtk::Expander>() {
+            let classes = expander.css_classes();
+            let is_fold = ["run-fold", "thinking-fold"]
+                .iter()
+                .any(|c| classes.iter().any(|s| s == c));
+            if is_fold {
+                expander.set_expanded(expand);
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            self.set_folds_expanded(&c, expand);
+            child = c.next_sibling();
         }
     }
 
@@ -401,7 +437,7 @@ fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
 fn thinking_widget(text: &str) -> gtk::Widget {
     let expander = gtk::Expander::builder()
         .label("💭 Thinking")
-        .css_classes(["dim-label"])
+        .css_classes(["dim-label", "thinking-fold"])
         .build();
     let body = gtk::Label::builder()
         .label(text)
@@ -421,6 +457,7 @@ fn run_widget(run: &transcript::Run, expanded: bool) -> gtk::Widget {
     let expander = gtk::Expander::builder()
         .label(run.summary())
         .expanded(expanded)
+        .css_classes(["run-fold"])
         .build();
     let body = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -449,7 +486,10 @@ fn call_widget(call: &transcript::Call) -> gtk::Widget {
     if let Some(ms) = call.duration_ms {
         label.push_str(&format!(" · {}", transcript::human_ms(ms)));
     }
-    let expander = gtk::Expander::builder().label(label).build();
+    let expander = gtk::Expander::builder()
+        .label(label)
+        .css_classes(["call-fold"])
+        .build();
     let body = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -579,6 +619,15 @@ fn connect_signals(ui: &Rc<Ui>) {
     {
         let ui2 = ui.clone();
         ui.mode.connect_active_name_notify(move |_| ui2.render_reader());
+    }
+    {
+        let ui2 = ui.clone();
+        ui.fold_all.connect_clicked(move |button| {
+            // The label names the action: expanding when runs are folded.
+            let expand = button.label().as_deref() == Some("Expand all");
+            ui2.set_folds_expanded(&ui2.reader.clone().upcast::<gtk::Widget>(), expand);
+            button.set_label(if expand { "Collapse all" } else { "Expand all" });
+        });
     }
     for (i, button) in ui.chip_buttons.iter().enumerate() {
         let ui2 = ui.clone();
