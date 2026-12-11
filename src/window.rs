@@ -1156,7 +1156,29 @@ mod ui_tests {
         let fix = FIX.get_or_init(|| build_fixture().map(OnGtkThread));
         let Some(fix) = fix.as_ref() else { return };
         let fix = &fix.0;
+        // CI diagnostics: straight to fd 2, bypassing capture/buffering.
+        fn dbg(msg: &str) {
+            use std::io::Write;
+            let _ = std::fs::File::options()
+                .write(true)
+                .open("/dev/stderr")
+                .and_then(|mut f| f.write_all(format!("{msg}\n").as_bytes()));
+        }
+        dbg(&format!(
+            "scenario start: all={} shown={:?} current={:?}",
+            fix.ui.state.borrow().all.len(),
+            fix.ui.state.borrow().shown,
+            fix.ui.state.borrow().current,
+        ));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(fix)));
+        if let Err(payload) = &result {
+            let msg = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("(non-string panic)");
+            dbg(&format!("SCENARIO FAILED: {msg}"));
+        }
         restore_store(fix);
         if let Err(payload) = result {
             std::panic::resume_unwind(payload);
