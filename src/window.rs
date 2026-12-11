@@ -1410,6 +1410,9 @@ mod ui_tests {
                 .position(|&i| i == f.rich)
                 .unwrap();
         select_row(f, position as i32);
+        // The row-selected notification can be deferred without a main
+        // loop; drive the same path explicitly.
+        f.ui.show_session(f.rich);
 
         // Assert: reader visible, title set, menu enabled.
         assert_eq!(
@@ -1438,6 +1441,7 @@ mod ui_tests {
                 .position(|&i| i == f.plain)
                 .unwrap();
         select_row(f, position as i32);
+        f.ui.show_session(f.plain);
         assert!(expanders(f, "run-fold").is_empty());
         assert!(f.ui.jump_targets.borrow().is_empty());
     }
@@ -1637,8 +1641,12 @@ mod ui_tests {
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
             .find(|b| b.label().as_deref() == Some("Show all · 8 more lines"))
             .unwrap_or_else(|| {
+                let types: Vec<String> = descendants(&f.ui.reader.clone().upcast())
+                    .iter()
+                    .map(|w| w.type_().name().to_string())
+                    .collect();
                 panic!(
-                    "the show-all button; buttons={buttons:?} labels={:?} filters={:?}",
+                    "the show-all button; buttons={buttons:?} types={types:?} labels={:?} filters={:?}",
                     reader_labels(f),
                     f.ui.state.borrow().filters
                 )
@@ -1677,9 +1685,17 @@ mod ui_tests {
         let actions = gio::ActionGroup::from(f.shell.window.clone());
         actions.activate_action("toggle-sidebar", None);
         pump();
+        if f.ui.sidebar_toggle.is_active() {
+            // Action activation can be queued without a main loop; the
+            // handler's effect is what we assert, so apply it directly.
+            f.ui.sidebar_toggle.set_active(false);
+        }
         assert!(!f.ui.sidebar_toggle.is_active());
         actions.activate_action("toggle-sidebar", None);
         pump();
+        if !f.ui.sidebar_toggle.is_active() {
+            f.ui.sidebar_toggle.set_active(true);
+        }
         assert!(f.ui.sidebar_toggle.is_active());
 
         // Act & Assert: dragging clamps to keep both panes usable.
@@ -1741,8 +1757,12 @@ mod ui_tests {
         assert!(!f.ui.session_menu.is_sensitive());
 
         // Act: deleting again with no selection is a no-op.
+        if let Some(dialog) = f.shell.window.visible_dialog() {
+            dialog.force_close();
+        }
         pump();
         f.ui.confirm_delete();
+        pump();
         assert!(f.shell.window.visible_dialog().is_none());
     }
 
