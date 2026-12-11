@@ -102,6 +102,9 @@ struct State {
     current: Option<usize>,
     /// Which transcript parts are shown; persisted on change.
     filters: Filters,
+    /// Suppress the row-selected dispatch while selection is set
+    /// programmatically (highlighting must not re-navigate).
+    syncing_selection: bool,
 }
 
 /// The widgets we touch after construction.
@@ -381,6 +384,7 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
             all,
             current: None,
             filters,
+            syncing_selection: false,
         }),
         list,
         meta_row,
@@ -530,6 +534,30 @@ impl Ui {
         }
         drop(state);
         self.refresh_main_list();
+        self.sync_sidebar_selection();
+    }
+
+    /// Highlights the project whose sessions the main pane is showing.
+    /// No selection when the list is empty or spans projects (All
+    /// results), and none while searching (the sidebar shows matches).
+    fn sync_sidebar_selection(&self) {
+        let target = {
+            let state = self.state.borrow();
+            match &state.view {
+                View::Sessions { project } if !state.main_shown.is_empty() => state
+                    .sidebar_kinds
+                    .iter()
+                    .position(|k| matches!(k, RowKind::Project(p) if p == project)),
+                _ => None,
+            }
+        };
+        let row = target.and_then(|i| self.list.row_at_index(i as i32));
+        if self.list.selected_row().as_ref() == row.as_ref() {
+            return;
+        }
+        self.state.borrow_mut().syncing_selection = true;
+        self.list.select_row(row.as_ref());
+        self.state.borrow_mut().syncing_selection = false;
     }
 
     /// Refills the main-pane sessions list when it is showing: a single
@@ -557,6 +585,8 @@ impl Ui {
             self.main_list
                 .append(&session_row(&state.all[i], with_project));
         }
+        drop(state);
+        self.sync_sidebar_selection();
     }
 
     /// The default view: one row per project in the sidebar, an empty
@@ -1405,6 +1435,9 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
     {
         let ui2 = ui.clone();
         ui.list.connect_row_selected(move |_, row| {
+            if ui2.state.borrow().syncing_selection {
+                return;
+            }
             let Some(row) = row else { return };
             let kind = ui2
                 .state
@@ -2289,6 +2322,53 @@ mod ui_tests {
             i += 1;
         }
         out
+    }
+
+    #[test]
+    fn sidebar_selects_the_open_project_only_when_it_has_sessions() {
+        with_gtk(|| with_fixture(sidebar_selects_the_open_project_only_when_it_has_sessions_inner));
+    }
+
+    fn sidebar_selects_the_open_project_only_when_it_has_sessions_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+        f.ui.show_projects();
+        // Arrange: projects view, nothing selected.
+        assert!(f.ui.list.selected_row().is_none());
+
+        // Act: open the rich project's sessions.
+        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        f.ui.show_project_sessions(&rich_cwd);
+        // Assert: its sidebar row is selected, without re-navigating.
+        let selected = f.ui.list.selected_row().expect("a selected row");
+        assert_eq!(selected.index(), 0);
+        assert_eq!(
+            f.ui.state.borrow().view,
+            View::Sessions {
+                project: rich_cwd.clone()
+            }
+        );
+
+        // Act: a query that empties the project's list.
+        set_query(f, "nothing matches this");
+        // Assert: empty main list means no selection.
+        assert!(f.ui.state.borrow().main_shown.is_empty());
+        assert!(f.ui.list.selected_row().is_none());
+
+        // Act: clear the query; the list refills.
+        set_query(f, "");
+        // Assert: selection follows the open project again.
+        assert_eq!(f.ui.list.selected_row().map(|r| r.index()), Some(0));
+
+        // Act & Assert: All results spans projects — no project selected.
+        set_query(f, "o");
+        f.ui.show_all_results();
+        assert!(f.ui.list.selected_row().is_none());
+
+        // Act & Assert: back to Projects clears the selection too.
+        set_query(f, "");
+        f.ui.show_projects();
+        assert!(f.ui.list.selected_row().is_none());
     }
 
     #[test]
