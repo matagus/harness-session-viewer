@@ -151,6 +151,16 @@ pub fn with_gtk(f: impl FnOnce() + Send + 'static) -> bool {
         }));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
         let _ = std::panic::take_hook();
+        // libtest discards the captured output of passing tests and the
+        // re-thrown payload's section can go missing; print failures here.
+        if let Err(payload) = &result {
+            let msg = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("(non-string panic payload)");
+            eprintln!("GTK job failed: {msg}");
+        }
         let _ = done_tx.send(result);
     });
     if tx.send(job).is_err() {
