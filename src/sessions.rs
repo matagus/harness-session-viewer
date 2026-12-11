@@ -506,7 +506,8 @@ mod tests {
     fn trailing_turn_without_a_new_prompt_is_kept() {
         // Arrange
         let dir = TempDir::new();
-        let path = dir.write(
+        let s = load_lines(
+            &dir,
             "trailing.jsonl",
             concat!(
                 "{\"type\":\"session\",\"timestamp\":\"t\",\"cwd\":\"/tmp\"}\n",
@@ -515,9 +516,6 @@ mod tests {
                 "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"final\"}]}}\n",
             ),
         );
-
-        // Act
-        let s = load(&path).unwrap();
 
         // Assert
         assert_eq!(finals(&s), ["final"]);
@@ -561,7 +559,8 @@ mod tests {
     fn tool_calls_carry_a_key_argument_and_results_carry_errors() {
         // Arrange
         let dir = TempDir::new();
-        let path = dir.write(
+        let s = load_lines(
+            &dir,
             "tools.jsonl",
             concat!(
                 "{\"type\":\"session\",\"timestamp\":\"t\",\"cwd\":\"/tmp\"}\n",
@@ -570,9 +569,6 @@ mod tests {
                 "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"isError\":true,\"timestamp\":900,\"content\":[{\"type\":\"text\",\"text\":\"boom\"}]}}\n",
             ),
         );
-
-        // Act
-        let s = load(&path).unwrap();
         let events = s.events();
 
         // Assert
@@ -822,10 +818,11 @@ mod tests {
     fn projects_are_distinct_and_sorted() {
         // Arrange
         let dir = TempDir::new();
-        let mut sessions = Vec::new();
-        for (i, cwd) in ["/z", "/a", "/z", "/m"].iter().enumerate() {
-            sessions.push(load_lines(&dir, &format!("s{i}.jsonl"), &session("t", cwd)));
-        }
+        let sessions: Vec<Session> = ["/z", "/a", "/z", "/m"]
+            .iter()
+            .enumerate()
+            .map(|(i, cwd)| load_lines(&dir, &format!("s{i}.jsonl"), &session("t", cwd)))
+            .collect();
 
         // Act
         let listed = projects(&sessions);

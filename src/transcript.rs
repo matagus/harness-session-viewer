@@ -262,10 +262,10 @@ mod tests {
 
     /// Groups events that form a single run and returns it by value.
     fn one_run(events: &[Event]) -> Run {
-        let grouped = items(events);
+        let mut grouped = items(events);
         assert_eq!(grouped.len(), 1, "expected exactly one run: {grouped:?}");
-        let Some(Item::Run(run)) = grouped.into_iter().next() else {
-            unreachable!("a single item was checked to exist")
+        let Item::Run(run) = grouped.remove(0) else {
+            panic!("expected a run")
         };
         run
     }

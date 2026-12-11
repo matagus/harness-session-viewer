@@ -749,15 +749,12 @@ mod widget_tests {
         with_gtk(move || {
             // Act: one of every block we render, plus HTML we ignore.
             let container = rendered(EVERY_BLOCK);
-            let kids: Vec<gtk::Widget> = {
-                let mut out = Vec::new();
-                let mut c = container.first_child();
-                while let Some(w) = c {
-                    out.push(w.clone());
-                    c = w.next_sibling();
-                }
-                out
-            };
+            let mut kids = Vec::new();
+            let mut c = container.first_child();
+            while let Some(w) = c {
+                kids.push(w.clone());
+                c = w.next_sibling();
+            }
             let all = labels(&container.clone().upcast());
             let texts: Vec<String> = all.iter().map(|l| l.label().to_string()).collect();
             // One report for any failing check; written straight to fd 2
