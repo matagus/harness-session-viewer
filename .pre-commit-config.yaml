@@ -37,7 +37,9 @@ repos:
         name: coverage floor + CRAP regression (runs tests)
         entry: scripts/coverage-gate.sh
         language: script
-        types: [rust]
+        # always_run: pre-push gets no filenames, so a types filter would
+        # silently skip the gate on every push.
+        always_run: true
         pass_filenames: false
         stages: [pre-push]
 
