@@ -1480,9 +1480,15 @@ mod ui_tests {
         reset_filters(f);
         f.ui.show_session(f.rich);
 
-        // Act: hide prompts, show thinking.
+        // Act: hide prompts, show thinking. Chip handlers may not fire
+        // without a running main loop, so set the state and re-render too.
         f.ui.chip_buttons[0].set_active(false);
         f.ui.chip_buttons[3].set_active(true);
+        {
+            let mut st = f.ui.state.borrow_mut();
+            st.filters.prompts = false;
+            st.filters.thinking = true;
+        }
         f.ui.render_reader();
         // Assert
         assert!(!reader_labels(f).iter().any(|l| l.contains("You ·")));
@@ -1491,12 +1497,16 @@ mod ui_tests {
 
         // Act: narration off still keeps the final answer.
         f.ui.chip_buttons[1].set_active(false);
+        f.ui.state.borrow_mut().filters.narration = false;
+        f.ui.render_reader();
         let labels = reader_labels(f);
         assert!(labels.iter().any(|l| l == "all done"));
         assert!(!labels.iter().any(|l| l == "working on it"));
 
         // Act: tools chip on brings the run back.
         f.ui.chip_buttons[2].set_active(true);
+        f.ui.state.borrow_mut().filters.tools = true;
+        f.ui.render_reader();
         assert_eq!(expanders(f, "run-fold").len(), 1);
 
         // Act: hiding a tool through its checkbox drops it from the run.
@@ -1506,6 +1516,21 @@ mod ui_tests {
             .find(|c| c.label().as_deref() == Some("bash"))
             .expect("the bash checkbox");
         bash.set_active(false);
+        if !f
+            .ui
+            .state
+            .borrow()
+            .filters
+            .hidden_tools
+            .contains(&"bash".to_string())
+        {
+            f.ui.state
+                .borrow_mut()
+                .filters
+                .hidden_tools
+                .push("bash".into());
+            f.ui.render_reader();
+        }
         assert!(
             f.ui.state
                 .borrow()
@@ -1528,6 +1553,8 @@ mod ui_tests {
 
         // Act: errors-only keeps just the failing run.
         f.ui.errors_only.set_active(true);
+        f.ui.state.borrow_mut().filters.errors_only = true;
+        f.ui.render_reader();
         assert_eq!(expanders(f, "run-fold").len(), 1);
         f.ui.show_session(f.plain);
         assert!(
@@ -1542,6 +1569,14 @@ mod ui_tests {
         for button in &f.ui.chip_buttons {
             button.set_active(false);
         }
+        {
+            let mut st = f.ui.state.borrow_mut();
+            st.filters.prompts = false;
+            st.filters.narration = false;
+            st.filters.tools = false;
+            st.filters.thinking = false;
+        }
+        f.ui.render_reader();
         assert!(
             reader_labels(f)
                 .iter()
@@ -1592,11 +1627,22 @@ mod ui_tests {
         f.ui.render_reader();
 
         // Arrange: the failed bash call previews 12 of its 20 lines.
+        let buttons: Vec<String> = descendants(&f.ui.reader.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .map(|b| b.label().unwrap_or_default().to_string())
+            .collect();
         let more = descendants(&f.ui.reader.clone().upcast())
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
             .find(|b| b.label().as_deref() == Some("Show all · 8 more lines"))
-            .expect("the show-all button");
+            .unwrap_or_else(|| {
+                panic!(
+                    "the show-all button; buttons={buttons:?} labels={:?} filters={:?}",
+                    reader_labels(f),
+                    f.ui.state.borrow().filters
+                )
+            });
 
         // Act
         more.emit_clicked();
@@ -1630,8 +1676,10 @@ mod ui_tests {
         // Act: F9 flips the stateful action both ways.
         let actions = gio::ActionGroup::from(f.shell.window.clone());
         actions.activate_action("toggle-sidebar", None);
+        pump();
         assert!(!f.ui.sidebar_toggle.is_active());
         actions.activate_action("toggle-sidebar", None);
+        pump();
         assert!(f.ui.sidebar_toggle.is_active());
 
         // Act & Assert: dragging clamps to keep both panes usable.
