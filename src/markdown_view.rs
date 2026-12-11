@@ -377,23 +377,74 @@ fn url_end(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::TempDir;
 
-    #[test]
-    fn inline_markup_escapes_and_styles() {
-        let tree = markdown::to_mdast(
-            "a < b **bold** `code` [link](https://x.y)",
-            &markdown::Options::gfm().parse,
-        )
-        .unwrap();
+    /// Inline markup of the first paragraph of `source`.
+    fn para(source: &str) -> String {
+        let tree = markdown::to_mdast(source, &markdown::Options::gfm().parse).unwrap();
         let Node::Root(root) = tree else { panic!() };
         let Node::Paragraph(p) = &root.children[0] else {
             panic!()
         };
-        let markup = inline_children(&p.children);
+        inline_children(&p.children)
+    }
+
+    /// A temp tree with `src/foo.rs`, registered as the session cwd;
+    /// unregisters on drop so other tests don't inherit it.
+    struct SessionTree(TempDir);
+    impl SessionTree {
+        fn new() -> Self {
+            let dir = TempDir::new();
+            dir.write("src/foo.rs", "fn main() {}");
+            set_session_cwd(&dir.path().to_string_lossy());
+            Self(dir)
+        }
+        fn path(&self) -> &Path {
+            self.0.path()
+        }
+    }
+    impl Drop for SessionTree {
+        fn drop(&mut self) {
+            SESSION_CWD.with(|c| *c.borrow_mut() = None);
+        }
+    }
+
+    #[test]
+    fn inline_markup_escapes_and_styles() {
         assert_eq!(
-            markup,
+            para("a < b **bold** `code` [link](https://x.y)"),
             "a &lt; b <b>bold</b> <tt>code</tt> <a href=\"https://x.y\">link</a>"
         );
+    }
+
+    #[test]
+    fn inline_markup_covers_emphasis_deletes_breaks_and_images() {
+        assert_eq!(para("*it* ~~gone~~"), "<i>it</i> <s>gone</s>");
+        assert_eq!(para("![alt text](pic.png)"), "<i>[image: alt text]</i>");
+        // Hard break (two trailing spaces) becomes a newline.
+        assert_eq!(para("one  \ntwo"), "one\ntwo");
+        // Styled link labels keep their styling; plain text is not
+        // re-autolinked (GFM already links bare URLs inside labels itself).
+        assert_eq!(
+            para("[**bold** label](https://a.b)"),
+            "<a href=\"https://a.b\"><b>bold</b> label</a>"
+        );
+    }
+
+    #[test]
+    fn is_web_url_accepts_only_http_schemes() {
+        for (url, expected) in [
+            ("http://x.y", true),
+            ("https://x.y", true),
+            ("HTTPS://x.y", false),
+            ("ftp://x.y", false),
+            ("file:///tmp/x", false),
+            ("javascript:alert(1)", false),
+            ("hsv-file:/tmp/x", false),
+            ("", false),
+        ] {
+            assert_eq!(is_web_url(url), expected, "{url}");
+        }
     }
 
     #[test]
@@ -434,54 +485,29 @@ mod tests {
 
     #[test]
     fn code_spans_are_not_linkified() {
-        let tree = markdown::to_mdast(
-            "`https://x.y` and https://x.y",
-            &markdown::Options::gfm().parse,
-        )
-        .unwrap();
-        let Node::Root(root) = tree else { panic!() };
-        let Node::Paragraph(p) = &root.children[0] else {
-            panic!()
-        };
-        let markup = inline_children(&p.children);
         assert_eq!(
-            markup,
+            para("`https://x.y` and https://x.y"),
             "<tt>https://x.y</tt> and <a href=\"https://x.y\">https://x.y</a>"
         );
     }
 
     #[test]
     fn code_spans_that_are_exactly_one_existing_path_become_links() {
-        let dir = std::env::temp_dir().join(format!("hsv-md-code-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("src/foo.rs"), "fn main() {}").unwrap();
-        set_session_cwd(&dir.to_string_lossy());
-        let href = escape(&dir.join("src/foo.rs").to_string_lossy());
+        let tree = SessionTree::new();
+        let href = escape(&tree.path().join("src/foo.rs").to_string_lossy());
         let link = format!("<tt><a href=\"hsv-file:{href}\">{{}}</a></tt>");
         for code in ["src/foo.rs", "src/foo.rs:42", "src/foo.rs::main"] {
-            let tree =
-                markdown::to_mdast(&format!("`{code}`"), &markdown::Options::gfm().parse).unwrap();
-            let Node::Root(root) = tree else { panic!() };
-            let Node::Paragraph(p) = &root.children[0] else {
-                panic!()
-            };
-            assert_eq!(inline_children(&p.children), link.replace("{}", code));
+            assert_eq!(para(&format!("`{code}`")), link.replace("{}", code));
         }
         // Missing paths and mixed content stay plain code.
         assert_eq!(code_span("src/missing.rs"), "src/missing.rs");
         assert_eq!(code_span("cat src/foo.rs"), "cat src/foo.rs");
-        SESSION_CWD.with(|c| *c.borrow_mut() = None);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn autolink_links_existing_paths_and_keeps_missing_ones_plain() {
-        let dir = std::env::temp_dir().join(format!("hsv-md-paths-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("src/foo.rs"), "fn main() {}").unwrap();
-        set_session_cwd(&dir.to_string_lossy());
-        let resolved = dir.join("src/foo.rs");
-        let href = escape(&resolved.to_string_lossy());
+        let tree = SessionTree::new();
+        let href = escape(&tree.path().join("src/foo.rs").to_string_lossy());
         assert_eq!(
             autolink("fixed src/foo.rs:42 today"),
             format!("fixed <a href=\"hsv-file:{href}\">src/foo.rs:42</a> today")
@@ -495,23 +521,25 @@ mod tests {
             autolink("https://x.y/src/foo.rs"),
             "<a href=\"https://x.y/src/foo.rs\">https://x.y/src/foo.rs</a>"
         );
-        SESSION_CWD.with(|c| *c.borrow_mut() = None);
-        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn urls_and_paths_coexist_left_to_right() {
+        let tree = SessionTree::new();
+        let href = escape(&tree.path().join("src/foo.rs").to_string_lossy());
+        assert_eq!(
+            autolink("see https://x.y/a and src/foo.rs done"),
+            format!(
+                "see <a href=\"https://x.y/a\">https://x.y/a</a> and \
+                 <a href=\"hsv-file:{href}\">src/foo.rs</a> done"
+            )
+        );
     }
 
     #[test]
     fn non_web_links_render_as_plain_text() {
-        let tree = markdown::to_mdast(
-            "[click](javascript:alert(1)) [ok](https://x.y)",
-            &markdown::Options::gfm().parse,
-        )
-        .unwrap();
-        let Node::Root(root) = tree else { panic!() };
-        let Node::Paragraph(p) = &root.children[0] else {
-            panic!()
-        };
         assert_eq!(
-            inline_children(&p.children),
+            para("[click](javascript:alert(1)) [ok](https://x.y)"),
             "click <a href=\"https://x.y\">ok</a>"
         );
     }

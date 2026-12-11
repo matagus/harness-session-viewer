@@ -67,6 +67,7 @@ pub fn save(filters: &Filters) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{EnvVar, TempDir, env_guard};
 
     #[test]
     fn defaults_hide_the_noisy_parts() {
@@ -81,5 +82,72 @@ mod tests {
         assert!(f.tools);
         assert!(f.prompts); // untouched keys keep their defaults
         assert!(!f.thinking);
+    }
+
+    #[test]
+    fn save_then_load_roundtrips_every_field() {
+        let dir = TempDir::new();
+        let _lock = env_guard();
+        let _xdg = EnvVar::set("XDG_CONFIG_HOME", dir.path());
+        let f = Filters {
+            prompts: false,
+            narration: false,
+            tools: true,
+            thinking: true,
+            errors_only: true,
+            hidden_tools: vec!["bash".into(), "read".into()],
+        };
+        save(&f);
+        assert!(
+            dir.path()
+                .join("harness-session-viewer/prefs.json")
+                .exists()
+        );
+        let back = load();
+        assert_eq!(
+            (
+                back.prompts,
+                back.narration,
+                back.tools,
+                back.thinking,
+                back.errors_only,
+                back.hidden_tools.clone(),
+            ),
+            (false, false, true, true, true, f.hidden_tools)
+        );
+    }
+
+    #[test]
+    fn missing_or_corrupt_files_fall_back_to_defaults() {
+        let dir = TempDir::new();
+        let _lock = env_guard();
+        let _xdg = EnvVar::set("XDG_CONFIG_HOME", dir.path());
+        // Nothing saved yet.
+        assert!(!load().tools);
+        // Corrupt JSON.
+        dir.write("harness-session-viewer/prefs.json", "{not json");
+        let f = load();
+        assert!(f.prompts && !f.tools); // defaults, not a panic
+    }
+
+    #[test]
+    fn config_dir_honours_xdg_then_home_then_nothing() {
+        let _lock = env_guard();
+        let _xdg = EnvVar::set("XDG_CONFIG_HOME", "/xdg-base");
+        assert_eq!(
+            dir(),
+            Some(PathBuf::from("/xdg-base/harness-session-viewer"))
+        );
+        let _xdg = EnvVar::unset("XDG_CONFIG_HOME");
+        let _home = EnvVar::set("HOME", "/home/me");
+        assert_eq!(
+            dir(),
+            Some(PathBuf::from("/home/me/.config/harness-session-viewer"))
+        );
+        let _home = EnvVar::unset("HOME");
+        assert_eq!(dir(), None);
+        // Without a config dir, load defaults and save is a silent no-op.
+        assert!(!load().tools);
+        save(&Filters::default());
     }
 }

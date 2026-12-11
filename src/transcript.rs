@@ -280,8 +280,13 @@ mod tests {
             call("a", "read", 0),
             call("b", "bash", 0),
             call("c", "read", 0),
+            Event::Text {
+                text: "prose between runs".into(),
+                final_answer: false,
+            },
+            call("d", "edit", 0),
         ];
-        assert_eq!(tool_names(&items(&events)), ["bash", "read"]);
+        assert_eq!(tool_names(&items(&events)), ["bash", "edit", "read"]);
     }
 
     #[test]
@@ -300,8 +305,136 @@ mod tests {
 
     #[test]
     fn durations_read_like_a_stopwatch() {
-        assert_eq!(human_ms(800), "800ms");
-        assert_eq!(human_ms(12_000), "12s");
-        assert_eq!(human_ms(125_000), "2m 05s");
+        for (ms, expected) in [
+            (0, "0ms"),
+            (800, "800ms"),
+            (999, "999ms"),
+            (1_000, "1s"),
+            (12_000, "12s"),
+            (59_999, "59s"),
+            (60_000, "1m 00s"),
+            (125_000, "2m 05s"),
+            (3_600_000, "60m 00s"),
+        ] {
+            assert_eq!(human_ms(ms), expected, "{ms}");
+        }
+    }
+
+    #[test]
+    fn empty_events_and_orphan_results_produce_nothing() {
+        assert!(items(&[]).is_empty());
+        // A result with no call anywhere is silently dropped.
+        assert!(items(&[result("ghost", "out", false, 5)]).is_empty());
+        assert!(tool_names(&[]).is_empty());
+    }
+
+    #[test]
+    fn prompts_thinking_and_text_pass_through_unchanged() {
+        let events = [
+            Event::Prompt {
+                text: "hi".into(),
+                images: 2,
+            },
+            Event::Thinking { text: "hmm".into() },
+            Event::Text {
+                text: "answer".into(),
+                final_answer: true,
+            },
+        ];
+        let grouped = items(&events);
+        assert!(matches!(&grouped[0], Item::Prompt { text, images: 2 } if text == "hi"));
+        assert!(matches!(&grouped[1], Item::Thinking { text } if text == "hmm"));
+        assert!(matches!(
+            &grouped[2],
+            Item::Text {
+                final_answer: true,
+                ..
+            }
+        ));
+        // Thinking breaks a run just like prose does.
+        let split = items(&[
+            call("a", "bash", 0),
+            events[1].clone(),
+            call("b", "read", 0),
+        ]);
+        assert_eq!(split.len(), 3);
+    }
+
+    #[test]
+    fn results_attach_across_runs_and_never_reattach() {
+        let events = [
+            call("a", "bash", 0),
+            Event::Text {
+                text: "pause".into(),
+                final_answer: false,
+            },
+            call("b", "read", 0),
+            result("a", "late", false, 0), // matches into the earlier run
+            result("a", "dup", true, 0),   // already answered: falls to b
+        ];
+        let items = items(&events);
+        let Item::Run(first) = &items[0] else {
+            panic!()
+        };
+        let Item::Run(second) = &items[2] else {
+            panic!()
+        };
+        assert_eq!(first.calls[0].output, "late");
+        assert!(!first.calls[0].is_error);
+        assert_eq!(second.calls[0].output, "dup");
+        assert!(second.calls[0].is_error);
+    }
+
+    #[test]
+    fn durations_need_positive_ordered_timestamps() {
+        for (call_ts, result_ts, expected) in [
+            (100, 500, Some(400)),
+            (100, 100, Some(0)), // same instant is measurable
+            (0, 500, None),      // call has no timestamp
+            (100, 0, None),      // result has no timestamp
+            (500, 100, None),    // clock went backwards
+        ] {
+            let items = items(&[
+                call("a", "bash", call_ts),
+                result("a", "x", false, result_ts),
+            ]);
+            let Item::Run(run) = &items[0] else { panic!() };
+            assert_eq!(run.calls[0].duration_ms, expected, "{call_ts}→{result_ts}");
+        }
+    }
+
+    #[test]
+    fn run_duration_sums_only_measured_calls() {
+        // One measured, one unmeasured: total counts just the measured one.
+        let grouped = items(&[
+            call("a", "bash", 10),
+            call("b", "read", 0),
+            result("a", "x", false, 40),
+            result("b", "y", false, 90),
+        ]);
+        let Item::Run(run) = &grouped[0] else {
+            panic!()
+        };
+        assert_eq!(run.duration_ms(), Some(30));
+        // No measurements at all: no duration in the summary.
+        let grouped = items(&[call("c", "bash", 0)]);
+        let Item::Run(run) = &grouped[0] else {
+            panic!()
+        };
+        assert_eq!(run.duration_ms(), None);
+        assert_eq!(run.summary(), "Ran 1 tool");
+        assert_eq!(run.failures(), 0);
+    }
+
+    #[test]
+    fn preview_boundary_is_exactly_the_preview_length() {
+        let exact = (1..=OUTPUT_PREVIEW_LINES)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(output_preview(&exact), (exact.clone(), 0));
+        let over = format!("{exact}\none more");
+        assert_eq!(output_preview(&over), (exact, 1));
+        assert_eq!(output_preview(""), (String::new(), 0));
     }
 }

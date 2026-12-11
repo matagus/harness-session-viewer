@@ -416,6 +416,7 @@ pub fn squeeze_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{TempDir, header, msg};
 
     const SAMPLE: &str = concat!(
         "{\"type\":\"session\",\"version\":3,\"id\":\"x\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/tmp/proj\"}\n",
@@ -428,21 +429,21 @@ mod tests {
         "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Second reply.\"}]}}\n",
     );
 
-    fn sample_file() -> PathBuf {
-        // A unique file per call: tests run in parallel and must not see
-        // each other's half-written samples.
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("hsv-tests-{}-{n}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("sample.jsonl");
-        fs::write(&path, SAMPLE).unwrap();
-        path
+    /// The sample session on disk; the temp tree cleans itself up.
+    fn sample_file() -> (TempDir, PathBuf) {
+        let dir = TempDir::new();
+        let path = dir.write("sample.jsonl", SAMPLE);
+        (dir, path)
+    }
+
+    fn sample() -> Session {
+        let (_dir, path) = sample_file();
+        load(&path).unwrap()
     }
 
     #[test]
     fn loads_title_cwd_and_timestamp() {
-        let s = load(&sample_file()).unwrap();
+        let s = sample();
         assert_eq!(s.title, "Fix the bug");
         assert_eq!(s.cwd, "/tmp/proj");
         assert_eq!(s.timestamp, "2026-01-01T00:00:00.000Z");
@@ -450,18 +451,16 @@ mod tests {
 
     #[test]
     fn trailing_turn_without_a_new_prompt_is_kept() {
-        let dir = sample_file().parent().unwrap().to_path_buf();
-        let path = dir.join("trailing.jsonl");
-        fs::write(
-            &path,
+        let dir = TempDir::new();
+        let path = dir.write(
+            "trailing.jsonl",
             concat!(
                 "{\"type\":\"session\",\"timestamp\":\"t\",\"cwd\":\"/tmp\"}\n",
                 "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
                 "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n",
                 "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"final\"}]}}\n",
             ),
-        )
-        .unwrap();
+        );
         let s = load(&path).unwrap();
         let finals: Vec<&str> = s
             .events()
@@ -479,7 +478,7 @@ mod tests {
 
     #[test]
     fn search_covers_both_sides_case_insensitively() {
-        let s = load(&sample_file()).unwrap();
+        let s = sample();
         assert!(s.matches("fix BUG"));
         assert!(s.matches("second"));
         assert!(!s.matches("output")); // tool results are not conversation
@@ -489,7 +488,7 @@ mod tests {
 
     #[test]
     fn events_cover_prompts_thinking_calls_results_and_texts() {
-        let s = load(&sample_file()).unwrap();
+        let s = sample();
         let events = s.events();
         let kinds: Vec<&str> = events
             .iter()
@@ -510,7 +509,7 @@ mod tests {
     }
     #[test]
     fn events_mark_only_the_last_text_of_each_turn_as_final() {
-        let s = load(&sample_file()).unwrap();
+        let s = sample();
         let events = s.events();
         let finals: Vec<&str> = events
             .iter()
@@ -526,18 +525,16 @@ mod tests {
     }
     #[test]
     fn tool_calls_carry_a_key_argument_and_results_carry_errors() {
-        let dir = sample_file().parent().unwrap().to_path_buf();
-        let path = dir.join("tools.jsonl");
-        fs::write(
-            &path,
+        let dir = TempDir::new();
+        let path = dir.write(
+            "tools.jsonl",
             concat!(
                 "{\"type\":\"session\",\"timestamp\":\"t\",\"cwd\":\"/tmp\"}\n",
                 "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
                 "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"timestamp\":100,\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{\"command\":\"cargo test\"}}]}}\n",
                 "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"isError\":true,\"timestamp\":900,\"content\":[{\"type\":\"text\",\"text\":\"boom\"}]}}\n",
             ),
-        )
-        .unwrap();
+        );
         let s = load(&path).unwrap();
         let events = s.events();
         let Some(Event::Call(call)) = events.get(1) else {
@@ -614,5 +611,162 @@ mod tests {
             Entry::Other
         ));
         assert!(parse_line("not json").is_none());
+    }
+
+    #[test]
+    fn load_rejects_files_without_header_prompt_or_existence() {
+        let dir = TempDir::new();
+        // No header (timestamp stays empty).
+        let no_header = dir.write("a.jsonl", &msg("user", "hi"));
+        // Header but no user message (title stays empty).
+        let no_user = dir.write(
+            "b.jsonl",
+            &format!("{}{}", header("t", "/tmp"), msg("assistant", "hello")),
+        );
+        // A bad line aborts the whole file.
+        let bad_line = dir.write(
+            "c.jsonl",
+            &format!("{}not json\n{}", header("t", "/tmp"), msg("user", "hi")),
+        );
+        for path in [
+            no_header,
+            no_user,
+            bad_line,
+            dir.path().join("missing.jsonl"),
+        ] {
+            assert!(load(&path).is_none(), "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn unknown_roles_blocks_and_missing_content_are_skipped() {
+        let dir = TempDir::new();
+        let path = dir.write(
+            "odd.jsonl",
+            &format!(
+                "{}{}{}{}{}",
+                header("t", "/tmp"),
+                msg("user", "hi"),
+                // Unknown block kind inside an assistant message.
+                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"mystery\"},{\"type\":\"text\",\"text\":\"ok\"}]}}\n",
+                // Unknown role contributes nothing.
+                msg("system", "ignored"),
+                // No content field at all: empty text, no events.
+                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\"}}\n",
+            ),
+        );
+        let s = load(&path).unwrap();
+        let kinds: Vec<&str> = s
+            .events()
+            .iter()
+            .map(|e| match e {
+                Event::Prompt { .. } => "prompt",
+                Event::Text { .. } => "text",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["prompt", "text"]);
+        assert!(!s.matches("ignored"));
+    }
+
+    #[test]
+    fn prompts_count_images_and_assistant_string_content_becomes_text() {
+        let dir = TempDir::new();
+        let path = dir.write(
+            "img.jsonl",
+            &format!(
+                "{}{}{}{}",
+                header("t", "/tmp"),
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"image\"},{\"type\":\"text\",\"text\":\"look\"},{\"type\":\"image\"}]}}\n",
+                msg("assistant", "plain reply"),
+                msg("assistant", "   "), // whitespace-only text is dropped
+            ),
+        );
+        let s = load(&path).unwrap();
+        let events = s.events();
+        assert!(matches!(&events[0], Event::Prompt { text, images: 2 } if text == "look"));
+        assert!(
+            matches!(&events[1], Event::Text { text, final_answer: true } if text == "plain reply")
+        );
+        assert_eq!(events.len(), 2);
+    }
+
+    #[test]
+    fn key_argument_prefers_known_keys_then_any_string() {
+        use serde_json::json;
+        for (args, expected) in [
+            (json!({"command": "ls", "path": "p"}), "ls"),
+            (json!({"path": "p", "query": "q"}), "p"),
+            (json!({"file_path": "f"}), "f"),
+            (json!({"pattern": "rx"}), "rx"),
+            (json!({"query": "q"}), "q"),
+            (json!({"code": "x=1"}), "x=1"),
+            (json!({"zebra": "fallback"}), "fallback"),
+            (json!({"n": 1, "flag": true}), "(empty)"), // no strings: first_line fallback
+            (json!("not an object"), ""),
+            (json!({"command": "first\nsecond"}), "first"),
+        ] {
+            assert_eq!(key_argument(&args), expected, "{args}");
+        }
+    }
+
+    #[test]
+    fn squeeze_line_takes_first_non_empty_line_and_caps_at_90_chars() {
+        for (text, expected) in [
+            ("", "(empty)"),
+            ("\n \n\t\n", "(empty)"),
+            ("\n  first real line  \nsecond", "first real line"),
+            ("x\ny", "x"),
+        ] {
+            assert_eq!(squeeze_line(text), expected, "{text:?}");
+        }
+        let long = "é".repeat(120); // multi-byte chars count as chars, not bytes
+        let squeezed = squeeze_line(&long);
+        assert_eq!(squeezed, format!("{}…", "é".repeat(90)));
+        let exact = "a".repeat(90);
+        assert_eq!(squeeze_line(&exact), exact); // no ellipsis at exactly 90
+    }
+
+    #[test]
+    fn scan_sorts_newest_first_and_skips_junk() {
+        let dir = TempDir::new();
+        let session = |ts: &str| format!("{}{}", header(ts, "/tmp/proj"), msg("user", "hi"));
+        dir.write("proj-a/old.jsonl", &session("2026-01-01"));
+        dir.write("proj-b/new.jsonl", &session("2026-02-01"));
+        dir.write("proj-b/notes.txt", &session("2026-03-01")); // wrong extension
+        dir.write("proj-b/broken.jsonl", "not json\n");
+        dir.write("loose-file", "ignored"); // not a directory
+        let found = scan(dir.path());
+        let stamps: Vec<&str> = found.iter().map(|s| s.timestamp.as_str()).collect();
+        assert_eq!(stamps, ["2026-02-01", "2026-01-01"]);
+        assert!(scan(Path::new("/nonexistent-hsv-root")).is_empty());
+    }
+
+    #[test]
+    fn projects_are_distinct_and_sorted() {
+        let dir = TempDir::new();
+        let mut sessions = Vec::new();
+        for (i, cwd) in ["/z", "/a", "/z", "/m"].iter().enumerate() {
+            let path = dir.write(
+                &format!("s{i}.jsonl"),
+                &format!("{}{}", header("t", cwd), msg("user", "hi")),
+            );
+            sessions.push(load(&path).unwrap());
+        }
+        assert_eq!(projects(&sessions), ["/a", "/m", "/z"]);
+        assert!(projects(&[]).is_empty());
+    }
+
+    #[test]
+    fn delete_removes_the_file_and_reports_missing_ones() {
+        let dir = TempDir::new();
+        let path = dir.write(
+            "s.jsonl",
+            &format!("{}{}", header("t", "/tmp"), msg("user", "hi")),
+        );
+        let s = load(&path).unwrap();
+        delete(&s).unwrap();
+        assert!(!path.exists());
+        assert!(delete(&s).is_err()); // already gone
     }
 }

@@ -138,42 +138,37 @@ fn resolve(path: &str, cwd: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use crate::test_util::{EnvVar, TempDir, env_guard};
 
-    /// A unique tree per call: tests run in parallel.
-    fn fixture() -> PathBuf {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("hsv-paths-{}-{n}", std::process::id()));
-        fs::create_dir_all(dir.join("src")).unwrap();
-        fs::write(dir.join("src/foo.rs"), "fn main() {}").unwrap();
+    /// A temp tree containing `src/foo.rs`; cleaned up on drop.
+    fn fixture() -> TempDir {
+        let dir = TempDir::new();
+        dir.write("src/foo.rs", "fn main() {}");
         dir
     }
 
     #[test]
     fn relative_paths_resolve_against_the_session_cwd() {
         let dir = fixture();
-        let found = mentions("see src/foo.rs:42:7 now", &dir);
+        let found = mentions("see src/foo.rs:42:7 now", dir.path());
         assert_eq!(found.len(), 1);
         assert_eq!(
             &"see src/foo.rs:42:7 now"[found[0].start..found[0].end],
             "src/foo.rs:42:7"
         );
-        assert_eq!(found[0].resolved, dir.join("src/foo.rs"));
+        assert_eq!(found[0].resolved, dir.path().join("src/foo.rs"));
         // The app cwd is irrelevant: another cwd finds nothing.
         assert!(mentions("see src/foo.rs now", Path::new("/nonexistent-hsv")).is_empty());
-        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn absolute_paths_and_missing_paths() {
         let dir = fixture();
-        let abs = format!("edit {}", dir.join("src/foo.rs").display());
+        let abs = format!("edit {}", dir.path().join("src/foo.rs").display());
         let found = mentions(&abs, Path::new("/nonexistent-hsv"));
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].resolved, dir.join("src/foo.rs"));
-        assert!(mentions("src/missing.rs and /no/such/file", &dir).is_empty());
-        fs::remove_dir_all(&dir).ok();
+        assert_eq!(found[0].resolved, dir.path().join("src/foo.rs"));
+        assert!(mentions("src/missing.rs and /no/such/file", dir.path()).is_empty());
     }
 
     #[test]
@@ -188,37 +183,88 @@ mod tests {
     #[test]
     fn sentence_punctuation_is_trimmed_from_mentions() {
         let dir = fixture();
-        for text in ["open src/foo.rs.", "(src/foo.rs)", "open src/foo.rs,"] {
-            let found = mentions(text, &dir);
+        for text in [
+            "open src/foo.rs.",
+            "(src/foo.rs)",
+            "open src/foo.rs,",
+            "[src/foo.rs]",
+            "{src/foo.rs}",
+            "src/foo.rs!?;",
+            "`src/foo.rs`",
+            "\"src/foo.rs\"",
+        ] {
+            let found = mentions(text, dir.path());
             assert_eq!(found.len(), 1, "{text}");
-            assert_eq!(found[0].resolved, dir.join("src/foo.rs"));
+            assert_eq!(found[0].resolved, dir.path().join("src/foo.rs"), "{text}");
         }
-        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn punctuation_only_tokens_are_not_mentions() {
+        let dir = fixture();
+        // "." starts a candidate but trims to nothing; ":42:7" loses its
+        // whole token to the two-step numeric-suffix strip.
+        assert!(mentions(". :42:7", dir.path()).is_empty());
+        assert_eq!(strip_suffix("..."), None);
+        assert_eq!(strip_suffix(":42:7"), None);
+        assert_eq!(strip_suffix("a.rs:7"), Some(("a.rs", 6)));
+    }
+
+    #[test]
+    fn trailing_punctuation_trims_only_unmatched_closers() {
+        for (raw, trimmed) in [
+            ("a/b.rs.,;:!??", "a/b.rs"),
+            ("f(x)", "f(x)"),   // balanced parens stay
+            ("f(x))", "f(x)"),  // unmatched closer goes
+            ("a[b]}}", "a[b]"), // mixed bracket kinds
+            ("...", ""),        // punctuation-only tokens vanish
+            ("plain", "plain"),
+        ] {
+            assert_eq!(trim_trailing_punctuation(raw), trimmed, "{raw}");
+        }
     }
 
     #[test]
     fn urls_and_glued_words_are_not_paths() {
         let dir = fixture();
-        assert!(mentions("https://x.y/src/foo.rs", &dir).is_empty());
-        assert!(mentions("xsrc/foo.rs", &dir).is_empty());
-        assert!(mentions("no paths here", &dir).is_empty());
-        fs::remove_dir_all(&dir).ok();
+        for text in [
+            "https://x.y/src/foo.rs",
+            "xsrc/foo.rs",
+            "no paths here",
+            "~not-home/x",
+            "word-with/slash-but-missing.rs",
+        ] {
+            assert!(mentions(text, dir.path()).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn multiple_mentions_keep_their_spans_in_order() {
+        let dir = fixture();
+        dir.write("src/bar.rs", "");
+        let text = "src/foo.rs then src/bar.rs:3 and src/foo.rs again";
+        let found = mentions(text, dir.path());
+        assert_eq!(found.len(), 3);
+        let spans: Vec<&str> = found.iter().map(|m| &text[m.start..m.end]).collect();
+        assert_eq!(spans, ["src/foo.rs", "src/bar.rs:3", "src/foo.rs"]);
+        assert!(found.windows(2).all(|w| w[0].end <= w[1].start));
     }
 
     #[test]
     fn home_relative_paths_use_home() {
         let dir = fixture();
-        // SAFETY: tests share the process env; scoped set/restore keeps the
-        // window small and other tests use absolute or cwd-relative paths.
-        let old = std::env::var_os("HOME");
-        unsafe { std::env::set_var("HOME", &dir) };
+        let _lock = env_guard();
+        let _home = EnvVar::set("HOME", dir.path());
         let found = mentions("config in ~/src/foo.rs now", Path::new("/nonexistent-hsv"));
-        match old {
-            Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
-        }
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].resolved, dir.join("src/foo.rs"));
-        fs::remove_dir_all(&dir).ok();
+        assert_eq!(found[0].resolved, dir.path().join("src/foo.rs"));
+    }
+
+    #[test]
+    fn home_relative_paths_need_home_to_be_set() {
+        let dir = fixture();
+        let _lock = env_guard();
+        let _home = EnvVar::unset("HOME");
+        assert!(mentions("~/src/foo.rs", dir.path()).is_empty());
     }
 }
