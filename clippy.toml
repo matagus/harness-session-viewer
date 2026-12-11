@@ -1,0 +1,5 @@
+cognitive-complexity-threshold = 15
+too-many-lines-threshold = 100
+# GTK signal handlers nest closures naturally (handler > guard > block);
+# 6 keeps today's code clean while still catching deeper nesting.
+excessive-nesting-threshold = 6
