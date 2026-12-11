@@ -41,7 +41,7 @@ impl Session {
 
 /// One entry of the full conversation, in file order. This is the raw
 /// material for the transcript view; grouping into turns happens later.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A user prompt: text plus how many images were attached.
     Prompt { text: String, images: usize },
@@ -61,7 +61,7 @@ pub enum Event {
     },
 }
 /// A tool invocation with the bits worth a one-line preview.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -558,22 +558,23 @@ mod tests {
             panic!("expected a call, got {:?}", events.get(1));
         };
         assert_eq!(
-            (call.id.as_str(), call.name.as_str(), call.key_arg.as_str()),
-            ("c1", "bash", "cargo test")
+            *call,
+            ToolCall {
+                id: "c1".into(),
+                name: "bash".into(),
+                key_arg: "cargo test".into(),
+                args_json: "{\n  \"command\": \"cargo test\"\n}".into(),
+                timestamp: 100,
+            }
         );
-        assert_eq!(call.timestamp, 100);
-        let Some(Event::ToolResult {
-            call_id,
-            output,
-            is_error,
-            timestamp,
-        }) = events.get(2)
-        else {
-            panic!("expected a result");
-        };
         assert_eq!(
-            (call_id.as_str(), output.as_str(), *is_error, *timestamp),
-            ("c1", "boom", true, 900)
+            events.get(2),
+            Some(&Event::ToolResult {
+                call_id: "c1".into(),
+                output: "boom".into(),
+                is_error: true,
+                timestamp: 900,
+            })
         );
     }
     #[test]
