@@ -873,6 +873,16 @@ mod tests {
     }
 
     #[test]
+    fn tilde_path_with_an_empty_home_is_a_noop() {
+        // Arrange: HOME set but empty (or just slashes) is no home at all.
+        let _guard = env_guard();
+        let _home = EnvVar::set("HOME", "");
+
+        // Act & Assert
+        assert_eq!(tilde_path("/Users/me/app"), "/Users/me/app");
+    }
+
+    #[test]
     fn delete_removes_the_file_and_reports_missing_ones() {
         // Arrange
         let dir = TempDir::new();
