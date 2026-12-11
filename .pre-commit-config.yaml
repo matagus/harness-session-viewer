@@ -27,6 +27,20 @@ repos:
       - id: clippy
         args: [--workspace, --all-targets, --locked, --, -D, warnings]
 
+  # Coverage gates run the full test suite, so they fire on push, not commit.
+  # Mirrors crap.yml's regression check plus a total line-coverage floor.
+  # Needs: cargo install cargo-llvm-cov cargo-crap --locked
+  #        rustup component add llvm-tools-preview
+  - repo: local
+    hooks:
+      - id: coverage-gate
+        name: coverage floor + CRAP regression (runs tests)
+        entry: scripts/coverage-gate.sh
+        language: script
+        types: [rust]
+        pass_filenames: false
+        stages: [pre-push]
+
   # ci.yml "msrv": cargo check --workspace --all-targets --locked on Rust 1.92.
   # Needs the toolchain once: rustup toolchain install 1.92 --profile minimal
   - repo: local
