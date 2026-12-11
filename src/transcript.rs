@@ -1,7 +1,7 @@
 //! Turning a session's events into display items: turns headed by the user
 //! prompt, runs of tool calls folded into one summary line, thinking kept
 //! aside. The window renders these; the grouping rules live here.
-use harness_session_viewer::sessions::{self, Event, ToolCall};
+use harness_session_viewer::sessions::{self, Event, Metadata, ToolCall};
 
 use crate::prefs::Filters;
 
@@ -232,9 +232,58 @@ pub fn human_ms(ms: i64) -> String {
     let secs = ms / 1000;
     if secs < 60 {
         format!("{secs}s")
-    } else {
+    } else if secs < 3600 {
         format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
     }
+}
+
+/// The reader header's compact metadata row: models, wall time, prompt /
+/// reply / tool counts, and token totals with cost when the session logged
+/// them. Unknown parts are simply left out.
+pub fn metadata_label(meta: &Metadata) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !meta.models.is_empty() {
+        parts.push(meta.models.join(", "));
+    }
+    if let Some(ms) = meta.duration_ms {
+        parts.push(human_ms(ms));
+    }
+    parts.push(format!(
+        "{} prompt{} · {} {} · {} tool{}",
+        meta.prompts,
+        if meta.prompts == 1 { "" } else { "s" },
+        meta.replies,
+        if meta.replies == 1 {
+            "reply"
+        } else {
+            "replies"
+        },
+        meta.tool_calls,
+        if meta.tool_calls == 1 { "" } else { "s" },
+    ));
+    if let Some(tokens) = meta.tokens {
+        let mut usage = format!("{} tokens", thousands(tokens.total()));
+        if let Some(cost) = meta.cost_usd {
+            usage.push_str(&format!(" · ${cost:.2}"));
+        }
+        parts.push(usage);
+    }
+    parts.join(" · ")
+}
+
+/// Digit groups separated by commas: 18594 → "18,594".
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -396,7 +445,10 @@ mod tests {
             (59_999, "59s"),
             (60_000, "1m 00s"),
             (125_000, "2m 05s"),
-            (3_600_000, "60m 00s"),
+            (3_599_999, "59m 59s"),
+            (3_600_000, "1h 00m"),
+            (5_025_000, "1h 23m"),
+            (90_000_000, "25h 00m"),
         ];
 
         for (ms, expected) in cases {
@@ -639,6 +691,61 @@ mod tests {
         assert_eq!(full, "⚙ bash · ls -la · 1s");
     }
 
+    #[test]
+    fn metadata_label_joins_models_duration_counts_and_tokens() {
+        // Arrange
+        let meta = Metadata {
+            models: vec!["claude-opus-4-6".into(), "gpt-5.2".into()],
+            prompts: 2,
+            replies: 5,
+            tool_calls: 12,
+            duration_ms: Some(125_000),
+            tokens: Some(harness_session_viewer::sessions::Tokens {
+                input: 18_470,
+                output: 124,
+                cache_read: 1_000,
+                cache_write: 0,
+            }),
+            cost_usd: Some(0.4567),
+        };
+        // Act
+        let label = metadata_label(&meta);
+        // Assert
+        assert_eq!(
+            label,
+            "claude-opus-4-6, gpt-5.2 · 2m 05s · 2 prompts · 5 replies · 12 tools · 19,594 tokens · $0.46"
+        );
+    }
+    #[test]
+    fn metadata_label_omits_unknown_parts_and_reads_singular() {
+        // Arrange: no models, no duration, no usage logged.
+        let meta = Metadata {
+            prompts: 1,
+            replies: 1,
+            tool_calls: 1,
+            ..Metadata::default()
+        };
+        // Act
+        let label = metadata_label(&meta);
+        // Assert
+        assert_eq!(label, "1 prompt · 1 reply · 1 tool");
+    }
+    #[test]
+    fn metadata_label_shows_tokens_without_cost_when_unpriced() {
+        // Arrange: usage logged but the model has no price (cost absent).
+        let meta = Metadata {
+            tokens: Some(harness_session_viewer::sessions::Tokens {
+                input: 999,
+                output: 1,
+                ..Default::default()
+            }),
+            ..Metadata::default()
+        };
+        // Act
+        let label = metadata_label(&meta);
+        // Assert
+        assert_eq!(label, "0 prompts · 0 replies · 0 tools · 1,000 tokens");
+    }
     #[test]
     fn preview_boundary_is_exactly_the_preview_length() {
         // Arrange
