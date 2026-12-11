@@ -49,6 +49,14 @@ const CSS: &str = "
 }
 .filter-chip:checked:hover { background: mix(@accent_bg_color, white, 0.1); }
 .run-fold > title { color: alpha(currentColor, 0.65); }
+.item-rule {
+  background: alpha(currentColor, 0.14);
+  min-height: 1px;
+}
+.call-rule {
+  background: alpha(currentColor, 0.09);
+  min-height: 1px;
+}
 ";
 
 /// Mutable data behind the widgets.
@@ -640,6 +648,11 @@ impl Ui {
                 }
                 _ => continue,
             };
+            // A hairline between visible transcript parts only; filtered-out
+            // items must not leave stray rules behind.
+            if shown_any {
+                self.reader.append(&item_rule());
+            }
             self.reader.append(&widget);
             if let Some((label, target)) = jump_target {
                 self.add_jump(&label, &target);
@@ -655,6 +668,15 @@ impl Ui {
             );
         }
     }
+}
+
+/// The hairline drawn between two transcript items.
+fn item_rule() -> gtk::Widget {
+    gtk::Separator::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .css_classes(["item-rule"])
+        .build()
+        .upcast()
 }
 
 /// The user's prompt as a heading, with an image count when attached.
@@ -710,7 +732,15 @@ fn run_widget(run: &transcript::Run) -> gtk::Widget {
         .spacing(6)
         .margin_start(12)
         .build();
-    for call in &run.calls {
+    for (i, call) in run.calls.iter().enumerate() {
+        if i > 0 {
+            body.append(
+                &gtk::Separator::builder()
+                    .orientation(gtk::Orientation::Horizontal)
+                    .css_classes(["call-rule"])
+                    .build(),
+            );
+        }
         body.append(&call_widget(call));
     }
     expander.set_child(Some(&body));
