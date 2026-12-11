@@ -1,7 +1,9 @@
 //! Turning a session's events into display items: turns headed by the user
 //! prompt, runs of tool calls folded into one summary line, thinking kept
 //! aside. The window renders these; the grouping rules live here.
-use harness_session_viewer::sessions::{Event, ToolCall};
+use harness_session_viewer::sessions::{self, Event, ToolCall};
+
+use crate::prefs::Filters;
 
 /// One tool call paired with its result (when the result exists).
 #[derive(Debug, Clone)]
@@ -33,6 +35,24 @@ impl Run {
             .iter()
             .filter_map(|c| c.duration_ms)
             .reduce(|a, b| a + b)
+    }
+
+    /// The run as the reader's filters leave it: hidden tools removed.
+    /// `None` when nothing would show — every tool hidden, or errors-only
+    /// with no failures.
+    pub fn visible(&self, filters: &Filters) -> Option<Run> {
+        let shown = Run {
+            calls: self
+                .calls
+                .iter()
+                .filter(|c| !filters.hidden_tools.contains(&c.call.name))
+                .cloned()
+                .collect(),
+        };
+        if shown.calls.is_empty() || (filters.errors_only && shown.failures() == 0) {
+            return None;
+        }
+        Some(shown)
     }
 
     /// The one-line fold label: "Ran 5 tools · 2 failed · 40s".
@@ -140,6 +160,42 @@ fn attach_result(items: &mut [Item], call_id: &str, output: &str, is_error: bool
             call.duration_ms = Some(timestamp - call.call.timestamp);
         }
     }
+}
+
+/// Whether an item shows under the reader's filters. Final answers always
+/// show; the Narration chip controls only the progress prose between tool
+/// calls. Runs defer to [`Run::visible`] for hidden tools and errors-only.
+pub fn shows(item: &Item, filters: &Filters) -> bool {
+    match item {
+        Item::Prompt { .. } => filters.prompts,
+        Item::Thinking { .. } => filters.thinking,
+        Item::Text { final_answer, .. } => *final_answer || filters.narration,
+        Item::Run(run) => filters.tools && run.visible(filters).is_some(),
+    }
+}
+
+/// The prompt heading text, with an image count when attached.
+pub fn prompt_label(text: &str, images: usize) -> String {
+    let mut label = format!("You · {}", sessions::squeeze_line(text));
+    if images > 0 {
+        label.push_str(&format!(
+            " · {images} image{}",
+            if images == 1 { "" } else { "s" }
+        ));
+    }
+    label
+}
+
+/// One call's fold label: name, key argument and duration when known.
+pub fn call_label(call: &Call) -> String {
+    let mut label = format!("⚙ {}", call.call.name);
+    if !call.call.key_arg.is_empty() {
+        label.push_str(&format!(" · {}", call.call.key_arg));
+    }
+    if let Some(ms) = call.duration_ms {
+        label.push_str(&format!(" · {}", human_ms(ms)));
+    }
+    label
 }
 
 /// Distinct tool names used in a session, sorted, for the filter popover.
@@ -478,6 +534,112 @@ mod tests {
         assert_eq!(unmeasured.duration_ms(), None);
         assert_eq!(unmeasured.summary(), "Ran 1 tool");
         assert_eq!(unmeasured.failures(), 0);
+    }
+
+    #[test]
+    fn chips_gate_prompts_thinking_and_narration_but_not_final_answers() {
+        // Arrange
+        let filters = Filters {
+            prompts: false,
+            thinking: false,
+            narration: false,
+            ..Filters::default()
+        };
+        let prompt = Item::Prompt {
+            text: "hi".into(),
+            images: 0,
+        };
+        let thinking = Item::Thinking { text: "hmm".into() };
+        let narration = Item::Text {
+            text: "working".into(),
+            final_answer: false,
+        };
+        let answer = Item::Text {
+            text: "done".into(),
+            final_answer: true,
+        };
+
+        // Act & Assert
+        assert!(!shows(&prompt, &filters));
+        assert!(!shows(&thinking, &filters));
+        assert!(!shows(&narration, &filters));
+        assert!(shows(&answer, &filters));
+        assert!(shows(&prompt, &Filters::default()));
+        assert!(shows(&narration, &Filters::default()));
+        assert!(!shows(&thinking, &Filters::default()));
+    }
+
+    #[test]
+    fn runs_hide_with_the_tools_chip_hidden_tools_and_errors_only() {
+        // Arrange
+        let run = one_run(&[
+            call("a", "bash", 0),
+            result("a", "ok", false, 0),
+            call("b", "read", 0),
+            result("b", "boom", true, 0),
+        ]);
+        let tools_off = Filters {
+            tools: false,
+            ..Filters::default()
+        };
+        let hide_bash = Filters {
+            tools: true,
+            hidden_tools: vec!["bash".into()],
+            ..Filters::default()
+        };
+        let hide_all = Filters {
+            tools: true,
+            hidden_tools: vec!["bash".into(), "read".into()],
+            ..Filters::default()
+        };
+        let errors_only = Filters {
+            tools: true,
+            errors_only: true,
+            ..Filters::default()
+        };
+
+        // Act
+        let shown = run.visible(&hide_bash).expect("read call survives");
+
+        // Assert
+        assert!(!shows(&Item::Run(run.clone()), &tools_off));
+        assert_eq!(shown.calls.len(), 1);
+        assert_eq!(shown.calls[0].call.name, "read");
+        assert!(run.visible(&hide_all).is_none());
+        assert!(run.visible(&errors_only).is_some());
+        let clean = one_run(&[call("c", "bash", 0), result("c", "ok", false, 0)]);
+        assert!(clean.visible(&errors_only).is_none());
+    }
+
+    #[test]
+    fn prompt_labels_count_images_and_squeeze_the_text() {
+        // Arrange & Act
+        let plain = prompt_label("\nhello   world\nmore", 0);
+        let one = prompt_label("hi", 1);
+        let many = prompt_label("hi", 3);
+
+        // Assert
+        assert_eq!(plain, "You · hello   world");
+        assert_eq!(one, "You · hi · 1 image");
+        assert_eq!(many, "You · hi · 3 images");
+    }
+
+    #[test]
+    fn call_labels_join_name_key_arg_and_duration() {
+        // Arrange
+        let mut bare = one_run(&[call("a", "bash", 0)]).calls.remove(0);
+
+        // Act
+        let bare_label = call_label(&bare);
+        bare.call.key_arg = "ls -la".into();
+        let with_arg = call_label(&bare);
+        bare.duration_ms = Some(1_200);
+        let full = call_label(&bare);
+
+        // Assert
+        assert_eq!(bare_label, "⚙ bash");
+        assert_eq!(with_arg, "⚙ bash · ls -la");
+        assert_eq!(full, "⚙ bash · ls -la · 1s");
     }
 
     #[test]

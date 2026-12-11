@@ -42,67 +42,95 @@ pub fn render_into(container: &gtk::Box, source: &str) {
 }
 
 /// One block-level node as a widget, or `None` for nodes we ignore.
+/// Containers, prose leaves and code are split so each match stays small.
 fn block(node: &Node) -> Option<gtk::Widget> {
-    let widget: gtk::Widget = match node {
-        Node::Paragraph(p) => paragraph(&inline_children(&p.children)).upcast(),
-        Node::Heading(h) => {
-            let label = gtk::Label::builder()
-                .label(inline_children(&h.children))
-                .use_markup(true)
-                .wrap(true)
-                .xalign(0.0)
-                .selectable(true)
-                .css_classes([format!("title-{}", h.depth.clamp(1, 4))])
-                .build();
-            connect_links(&label);
-            label.upcast()
+    match node {
+        Node::Blockquote(q) => Some(blockquote(q).upcast()),
+        Node::List(list) => Some(self::list(list).upcast()),
+        Node::Table(table) => Some(table_widget(table).upcast()),
+        _ => leaf_block(node),
+    }
+}
+
+/// Code blocks and rules; prose falls through to `text_block`.
+fn leaf_block(node: &Node) -> Option<gtk::Widget> {
+    match node {
+        Node::Code(code) => Some(code_block(&code.value).upcast()),
+        Node::ThematicBreak(_) => Some(gtk::Separator::new(gtk::Orientation::Horizontal).upcast()),
+        _ => text_block(node),
+    }
+}
+
+/// Paragraphs and headings. Raw HTML and definitions have no useful
+/// visual form here.
+fn text_block(node: &Node) -> Option<gtk::Widget> {
+    match node {
+        Node::Paragraph(p) => Some(paragraph(&inline_children(&p.children)).upcast()),
+        Node::Heading(h) => Some(heading(h).upcast()),
+        _ => None,
+    }
+}
+
+/// A heading as a `title-N` label; depths beyond 4 clamp to `title-4`.
+fn heading(h: &markdown::mdast::Heading) -> gtk::Label {
+    let label = gtk::Label::builder()
+        .label(inline_children(&h.children))
+        .use_markup(true)
+        .wrap(true)
+        .xalign(0.0)
+        .selectable(true)
+        .css_classes([format!("title-{}", h.depth.clamp(1, 4))])
+        .build();
+    connect_links(&label);
+    label
+}
+
+/// Nested blocks stacked inside an accent-ruled quote box.
+fn blockquote(q: &markdown::mdast::Blockquote) -> gtk::Box {
+    let inner = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    append_blocks(&inner, &q.children);
+    inner.add_css_class("md-quote");
+    inner
+}
+
+/// Appends the rendered form of every child block we understand.
+fn append_blocks(container: &gtk::Box, children: &[Node]) {
+    for child in children {
+        if let Some(w) = block(child) {
+            container.append(&w);
         }
-        Node::Code(code) => code_block(&code.value).upcast(),
-        Node::Blockquote(q) => {
-            let inner = gtk::Box::new(gtk::Orientation::Vertical, 8);
-            for child in &q.children {
-                if let Some(w) = block(child) {
-                    inner.append(&w);
-                }
-            }
-            inner.add_css_class("md-quote");
-            inner.upcast()
-        }
-        Node::List(list) => {
-            let inner = gtk::Box::new(gtk::Orientation::Vertical, 4);
-            for (i, item) in list.children.iter().enumerate() {
-                let Node::ListItem(item) = item else { continue };
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                let marker = if list.ordered {
-                    format!("{}.", list.start.unwrap_or(1) + i as u32)
-                } else {
-                    "•".to_string()
-                };
-                row.append(
-                    &gtk::Label::builder()
-                        .label(marker)
-                        .valign(gtk::Align::Start)
-                        .css_classes(["dim-label"])
-                        .build(),
-                );
-                let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
-                for child in &item.children {
-                    if let Some(w) = block(child) {
-                        body.append(&w);
-                    }
-                }
-                row.append(&body);
-                inner.append(&row);
-            }
-            inner.add_css_class("md-list");
-            inner.upcast()
-        }
-        Node::Table(table) => table_widget(table).upcast(),
-        Node::ThematicBreak(_) => gtk::Separator::new(gtk::Orientation::Horizontal).upcast(),
-        // Raw HTML and definitions have no useful visual form here.
-        _ => return None,
-    };
-    Some(widget)
+    }
+}
+
+/// The bullet or number in front of a list item.
+fn list_marker(ordered: bool, start: Option<u32>, index: usize) -> String {
+    if ordered {
+        format!("{}.", start.unwrap_or(1) + index as u32)
+    } else {
+        "•".to_string()
+    }
+}
+
+/// A list: one marker-plus-body row per item, numbered when ordered.
+fn list(list: &markdown::mdast::List) -> gtk::Box {
+    let inner = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    for (i, item) in list.children.iter().enumerate() {
+        let Node::ListItem(item) = item else { continue };
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.append(
+            &gtk::Label::builder()
+                .label(list_marker(list.ordered, list.start, i))
+                .valign(gtk::Align::Start)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        append_blocks(&body, &item.children);
+        row.append(&body);
+        inner.append(&row);
+    }
+    inner.add_css_class("md-list");
+    inner
 }
 
 /// A selectable, wrapping paragraph with Pango markup.
@@ -378,6 +406,19 @@ fn url_end(text: &str) -> usize {
 mod tests {
     use super::*;
     use crate::test_util::TempDir;
+
+    #[test]
+    fn list_markers_number_from_the_lists_start_or_default_to_one() {
+        // Arrange & Act
+        let bullet = list_marker(false, None, 3);
+        let from_one = list_marker(true, None, 0);
+        let from_five = list_marker(true, Some(5), 2);
+
+        // Assert
+        assert_eq!(bullet, "•");
+        assert_eq!(from_one, "1.");
+        assert_eq!(from_five, "7.");
+    }
 
     /// Inline markup of the first paragraph of `source`.
     fn para(source: &str) -> String {
