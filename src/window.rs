@@ -1156,6 +1156,7 @@ mod ui_tests {
         let fix = FIX.get_or_init(|| build_fixture().map(OnGtkThread));
         let Some(fix) = fix.as_ref() else { return };
         let fix = &fix.0;
+        restore_store(fix);
         // CI diagnostics: straight to fd 2, bypassing capture/buffering.
         fn dbg(msg: &str) {
             use std::io::Write;
@@ -1202,6 +1203,7 @@ mod ui_tests {
             dialog.force_close();
         }
         pump();
+        f.ui.state.borrow_mut().filters = Filters::default();
         let all = sessions::scan(f.dir.path());
         {
             let mut state = f.ui.state.borrow_mut();
@@ -1312,6 +1314,9 @@ mod ui_tests {
     /// Resets filters to defaults through the chips themselves. Clearing
     /// hidden tools first keeps the checkbox handlers from re-adding any.
     fn reset_filters(f: &Fixture) {
+        // Set the state directly too: GTK may coalesce property notifications
+        // when no main loop is running, so handlers alone are not enough.
+        f.ui.state.borrow_mut().filters = Filters::default();
         f.ui.state.borrow_mut().filters.hidden_tools.clear();
         for (button, active) in f.ui.chip_buttons.iter().zip([true, true, false, false]) {
             button.set_active(active);
@@ -1478,6 +1483,7 @@ mod ui_tests {
         // Act: hide prompts, show thinking.
         f.ui.chip_buttons[0].set_active(false);
         f.ui.chip_buttons[3].set_active(true);
+        f.ui.render_reader();
         // Assert
         assert!(!reader_labels(f).iter().any(|l| l.contains("You ·")));
         assert_eq!(expanders(f, "thinking-fold").len(), 1);
@@ -1580,6 +1586,7 @@ mod ui_tests {
 
     fn long_output_expands_through_show_all_inner(f: &Fixture) {
         reset_filters(f);
+        f.ui.state.borrow_mut().filters.tools = true;
         f.ui.chip_buttons[2].set_active(true);
         f.ui.show_session(f.rich);
         f.ui.render_reader();
@@ -1686,6 +1693,7 @@ mod ui_tests {
         assert!(!f.ui.session_menu.is_sensitive());
 
         // Act: deleting again with no selection is a no-op.
+        pump();
         f.ui.confirm_delete();
         assert!(f.shell.window.visible_dialog().is_none());
     }
