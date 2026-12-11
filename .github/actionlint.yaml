@@ -1,0 +1,5 @@
+# ubuntu-26.04 is GA (actions/runner-images#14748) but this actionlint
+# release predates the label. Needed for libadwaita >= 1.7 (v1_7 feature).
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
