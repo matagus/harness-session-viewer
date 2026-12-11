@@ -43,7 +43,13 @@ fn read_bool(key: &str) -> bool {
 pub fn apply(window: &impl IsA<gtk4::Widget>, prefs: Accessibility) {
     let settings = gtk4::Settings::for_display(&window.display());
     settings.set_gtk_enable_animations(!prefs.reduce_motion);
-    if prefs.increase_contrast {
+    apply_contrast(window, prefs.increase_contrast);
+}
+
+/// The increase-contrast half of `apply`, usable from the animations
+/// notify handler without re-writing GtkSettings.
+fn apply_contrast(window: &impl IsA<gtk4::Widget>, increase_contrast: bool) {
+    if increase_contrast {
         window.add_css_class("high-contrast");
     } else {
         window.remove_css_class("high-contrast");
@@ -65,7 +71,12 @@ pub fn follow(window: &impl IsA<gtk4::Widget>) {
         let mut prefs = query();
         // Off-OS sources (portal, tests) speak through GtkSettings itself.
         prefs.reduce_motion |= !settings.is_gtk_enable_animations();
-        apply(&window, prefs);
+        // Only touch GtkSettings when it disagrees: writing the property
+        // unconditionally re-emits notify and loops forever.
+        if settings.is_gtk_enable_animations() == prefs.reduce_motion {
+            settings.set_gtk_enable_animations(!prefs.reduce_motion);
+        }
+        apply_contrast(&window, prefs.increase_contrast);
     });
 }
 
