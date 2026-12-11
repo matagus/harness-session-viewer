@@ -71,10 +71,15 @@ jobs:
           rustup default stable
       - uses: Swatinem/rust-cache@v2
         if: runner.os == 'Linux' || github.event_name != 'pull_request'
-      # Widget tests need a display; Xvfb provides one on headless runners.
-      - name: cargo test
-        if: runner.os == 'Linux' || github.event_name != 'pull_request'
+      # Widget tests need a display; Xvfb provides one on headless Linux
+      # runners. macOS has no Xvfb: GTK widget tests skip themselves there
+      # (see gtk_ready in src/test_util.rs).
+      - name: cargo test (Linux)
+        if: runner.os == 'Linux'
         run: xvfb-run -a cargo test --workspace --locked
+      - name: cargo test (macOS)
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        run: cargo test --workspace --locked
       - name: cargo build --release
         if: runner.os == 'Linux' || github.event_name != 'pull_request'
         run: cargo build --release --locked
