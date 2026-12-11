@@ -23,7 +23,7 @@ jobs:
     name: fmt & clippy
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install GTK4 / libadwaita
         run: |
           sudo apt-get update
@@ -52,7 +52,7 @@ jobs:
           - name: macos
             os: macos-15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # macOS runners are slow; only run there on main pushes or manually.
       - name: Install GTK4 / libadwaita (Linux)
         if: runner.os == 'Linux'
@@ -80,7 +80,7 @@ jobs:
     name: MSRV (1.92)
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install GTK4 / libadwaita
         run: |
           sudo apt-get update
