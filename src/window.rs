@@ -1174,6 +1174,14 @@ mod ui_tests {
             fix.ui.state.borrow().filters,
         ));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(fix)));
+        dbg(&format!(
+            "scenario end: all={} shown={:?} query={:?} sel={} filters={:?}",
+            fix.ui.state.borrow().all.len(),
+            fix.ui.state.borrow().shown,
+            fix.ui.search.text(),
+            fix.ui.project_filter.selected(),
+            fix.ui.state.borrow().filters,
+        ));
         if let Err(payload) = &result {
             let msg = payload
                 .downcast_ref::<String>()
@@ -1345,7 +1353,18 @@ mod ui_tests {
 
         // Act & Assert: search narrows to the matching conversation.
         set_query(f, "hello");
-        assert_eq!(f.ui.state.borrow().shown, vec![f.plain]);
+        assert_eq!(
+            f.ui.state.borrow().shown,
+            vec![f.plain],
+            "query={:?} all={:?}",
+            f.ui.search.text(),
+            f.ui.state
+                .borrow()
+                .all
+                .iter()
+                .map(|s| (&s.title, &s.cwd))
+                .collect::<Vec<_>>()
+        );
         assert!(f.ui.list.row_at_index(1).is_none());
 
         // Act & Assert: the project filter narrows independently.
