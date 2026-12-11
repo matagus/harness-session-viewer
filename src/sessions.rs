@@ -131,24 +131,20 @@ fn push_message_events(events: &mut Vec<Event>, message: &Message) {
 /// Flags the last non-empty assistant text before each prompt (and before
 /// the end of the session) as that turn's final answer.
 fn mark_final_answers(events: &mut [Event]) {
-    let mut pending: Option<usize> = None;
-    for i in 0..events.len() {
-        match &events[i] {
-            Event::Text { .. } => pending = Some(i),
+    let mut pending: Option<&mut bool> = None;
+    for event in events {
+        match event {
+            Event::Text { final_answer, .. } => pending = Some(final_answer),
             Event::Prompt { .. } => {
-                if let Some(p) = pending.take()
-                    && let Event::Text { final_answer, .. } = &mut events[p]
-                {
-                    *final_answer = true;
+                if let Some(flag) = pending.take() {
+                    *flag = true;
                 }
             }
             _ => {}
         }
     }
-    if let Some(p) = pending
-        && let Event::Text { final_answer, .. } = &mut events[p]
-    {
-        *final_answer = true;
+    if let Some(flag) = pending {
+        *flag = true;
     }
 }
 /// The argument most worth showing next to a tool name, squeezed to one
