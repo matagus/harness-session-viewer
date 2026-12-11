@@ -31,6 +31,13 @@ harnesses are coming.
 - **Delete sessions** from disk via the session menu (with confirmation).
 - Follows the system light/dark style (on macOS, set Appearance to Light
   or Dark — [Auto isn't detected](https://gitlab.gnome.org/GNOME/libadwaita/-/blob/main/src/adw-settings-impl-macos.c)).
+  Switching Appearance while the app is running restyles it live.
+- **Accessibility**: macOS **Reduce motion** disables the transcript's
+  expand/collapse animations; **Increase contrast** strengthens borders
+  and dimmed text. Both are followed live (`src/appearance.rs`).
+- The accent stays Adwaita blue: libadwaita's macOS backend does not read
+  the system accent colour (`NSColor.controlAccentColor`), so there is
+  nothing to pick up until upstream exposes it.
 
 ## Run (macOS)
 
@@ -49,8 +56,10 @@ Pi sessions are read from `~/.pi/agent/sessions` (or
 
 Structure follows [morlaco](https://github.com/jeronimoalbi/morlaco):
 `shell.rs` owns the single window, `window.rs` builds the sidebar and reader,
-and the rest (`sessions`, `transcript`, `markdown_view`, `prefs`, `paths`)
-holds the non-UI logic.
+`appearance.rs` follows the OS appearance and accessibility preferences
+(with a small Objective-C KVO helper, `src/macos_accessibility.m`, compiled
+by `build.rs` on macOS), and the rest (`sessions`, `transcript`,
+`markdown_view`, `prefs`, `paths`) holds the non-UI logic.
 
 ## Pre-commit hooks
 
