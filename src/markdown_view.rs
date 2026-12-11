@@ -827,12 +827,19 @@ mod widget_tests {
             check(code.is_some(), "code frame");
             let code = code.unwrap();
             check(code.has_css_class("md-code-frame"), "code frame css class");
-            let code_label = code.child().and_downcast::<gtk::Label>();
+            // GTK versions differ in how a ScrolledWindow wraps its child
+            // (directly or through a viewport), so walk the whole subtree.
+            let code_labels = labels(&code.clone().upcast());
             check(
-                code_label
-                    .as_ref()
-                    .is_some_and(|l| l.label() == "fn main() {}"),
-                "code label text",
+                code_labels.iter().any(|l| l.label() == "fn main() {}"),
+                &format!(
+                    "code label text; child {:?}, labels {:?}",
+                    code.child().map(|c| c.type_().name().to_string()),
+                    code_labels
+                        .iter()
+                        .map(|l| l.label().to_string())
+                        .collect::<Vec<_>>()
+                ),
             );
             check(
                 kids.iter().any(|w| w.is::<gtk::Separator>()),
