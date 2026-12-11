@@ -149,6 +149,31 @@ pub fn with_gtk(f: impl FnOnce() + Send + 'static) -> bool {
             eprintln!("GTK test panic: {info}");
             default_hook(info);
         }));
+        // Force line-buffered stdout so panic sections interleaved with
+        // test progress survive piped CI logs.
+        unsafe extern "C" {
+            fn setvbuf(
+                stream: *mut std::ffi::c_void,
+                buf: *mut std::ffi::c_char,
+                mode: std::ffi::c_int,
+                size: usize,
+            ) -> std::ffi::c_int;
+        }
+        #[cfg(target_os = "macos")]
+        unsafe extern "C" {
+            fn __stdoutp() -> *mut std::ffi::c_void;
+        }
+        #[cfg(not(target_os = "macos"))]
+        unsafe extern "C" {
+            static mut stdout: *mut std::ffi::c_void;
+        }
+        unsafe {
+            #[cfg(target_os = "macos")]
+            let out = __stdoutp();
+            #[cfg(not(target_os = "macos"))]
+            let out = stdout;
+            let _ = setvbuf(out, std::ptr::null_mut(), 1, 0);
+        }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
         let _ = std::panic::take_hook();
         // libtest discards the captured output of passing tests and the
