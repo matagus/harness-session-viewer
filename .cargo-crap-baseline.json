@@ -20,70 +20,70 @@
       "uncovered": [
         {
           "start": 43,
-          "end": 54
+          "end": 51
         }
       ]
     },
     {
       "file": "./src/appearance.rs",
       "function": "defaults_read",
-      "line": 87,
+      "line": 84,
       "cyclomatic": 2.0,
       "coverage": 88.88888888888889,
       "crap": 2.0054869684499312,
       "uncovered": [
         {
-          "start": 94,
-          "end": 94
+          "start": 91,
+          "end": 91
         }
       ]
     },
     {
       "file": "./src/appearance.rs",
       "function": "follow",
-      "line": 60,
+      "line": 57,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 60,
-          "end": 73
+          "start": 57,
+          "end": 70
         }
       ]
     },
     {
       "file": "./src/appearance.rs",
       "function": "observe",
-      "line": 117,
+      "line": 114,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 117,
-          "end": 125
+          "start": 114,
+          "end": 122
         }
       ]
     },
     {
       "file": "./src/appearance.rs",
       "function": "on_change",
-      "line": 128,
+      "line": 125,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 128,
-          "end": 132
+          "start": 125,
+          "end": 129
         }
       ]
     },
     {
       "file": "./src/appearance.rs",
       "function": "parse_bool",
-      "line": 99,
+      "line": 96,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -91,7 +91,7 @@
     {
       "file": "./src/appearance.rs",
       "function": "query",
-      "line": 24,
+      "line": 23,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -99,7 +99,7 @@
     {
       "file": "./src/appearance.rs",
       "function": "read_bool",
-      "line": 33,
+      "line": 32,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -107,7 +107,7 @@
     {
       "file": "./src/appearance.rs",
       "function": "universal_access",
-      "line": 82,
+      "line": 79,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0

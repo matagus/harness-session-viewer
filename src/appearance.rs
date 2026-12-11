@@ -7,7 +7,6 @@
 //! preferences, so we query them ourselves and keep watching for changes.
 
 use gtk4::prelude::*;
-use libadwaita as adw;
 
 /// The accessibility preferences that change how the UI behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -37,15 +36,13 @@ fn read_bool(key: &str) -> bool {
 /// Applies the preferences to the running app:
 /// - Reduce motion flips GtkSettings:gtk-enable-animations, which every
 ///   GTK/libadwaita animation follows — including the transcript folds.
-/// - Increase contrast flips AdwStyleManager's high-contrast state (its
-///   stylesheet ships a `.high-contrast` variant) and adds our own class
-///   to the window for the custom CSS in `window.rs`.
+/// - Increase contrast adds a `.high-contrast` class to the window, which
+///   libadwaita's stylesheet variant and our custom CSS in `window.rs`
+///   both key on. (AdwStyleManager:high-contrast itself is read-only — it
+///   mirrors the OS setting, which GTK's macOS backend never reports.)
 pub fn apply(window: &impl IsA<gtk4::Widget>, prefs: Accessibility) {
     let settings = gtk4::Settings::for_display(&window.display());
     settings.set_gtk_enable_animations(!prefs.reduce_motion);
-    let manager = adw::StyleManager::for_display(&window.display());
-    // No C setter exists; high-contrast is a writable GObject property.
-    manager.set_property("high-contrast", prefs.increase_contrast);
     if prefs.increase_contrast {
         window.add_css_class("high-contrast");
     } else {
@@ -188,20 +185,18 @@ mod tests {
         use crate::test_util::with_gtk;
         use gtk4::glib;
 
-        /// A realised window plus its display's settings and style manager.
+        /// A realised window plus its display's settings.
         struct Scene {
             window: gtk4::Window,
             settings: gtk4::Settings,
-            manager: adw::StyleManager,
         }
 
         fn scene() -> Option<Scene> {
-            adw::init().ok()?;
+            libadwaita::init().ok()?;
             let display = gtk4::gdk::Display::default()?;
             Some(Scene {
                 window: gtk4::Window::new(),
                 settings: gtk4::Settings::for_display(&display),
-                manager: adw::StyleManager::for_display(&display),
             })
         }
 
@@ -225,15 +220,13 @@ mod tests {
                         increase_contrast: true,
                     },
                 );
-                // Assert: animations off, high contrast on, class added.
+                // Assert: animations off, high-contrast class added.
                 assert!(!s.settings.is_gtk_enable_animations());
-                assert!(s.manager.is_high_contrast());
                 assert!(s.window.has_css_class("high-contrast"));
                 // Act: back to the defaults.
                 apply(&s.window, Accessibility::default());
                 // Assert: everything restored.
                 assert!(s.settings.is_gtk_enable_animations());
-                assert!(!s.manager.is_high_contrast());
                 assert!(!s.window.has_css_class("high-contrast"));
                 s.window.close();
             });

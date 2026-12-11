@@ -12,11 +12,11 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-# Current TOTAL line coverage at the time of pinning: 56.24%.
+# Current TOTAL line coverage at the time of pinning: 56.34%.
 # Lowered from 57.35% for issue #20: src/appearance.rs adds macOS-only
 # glue (defaults reads, KVO bridge) and widget tests that skip on macOS
 # worker threads; they run under Xvfb on Linux CI, where coverage rises.
-LINE_FLOOR=56.24
+LINE_FLOOR=56.34
 
 # cargo-llvm-cov needs rustup's toolchain (llvm-tools); a Homebrew cargo/rustc
 # first on PATH breaks it, so prefer the rustup shims.
