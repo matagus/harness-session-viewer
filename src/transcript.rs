@@ -224,19 +224,29 @@ pub fn output_preview(output: &str) -> (String, usize) {
     (lines[..OUTPUT_PREVIEW_LINES].join("\n"), hidden)
 }
 
-/// Milliseconds as a short human duration: "800ms", "12s", "2m 05s".
+/// Milliseconds as a short human duration: "800ms", "12s", "2m 05s",
+/// "1h 23m". Hours and minutes carry the next-smaller unit; seconds and
+/// milliseconds stand alone.
 pub fn human_ms(ms: i64) -> String {
     if ms < 1000 {
         return format!("{ms}ms");
     }
     let secs = ms / 1000;
-    if secs < 60 {
-        format!("{secs}s")
-    } else if secs < 3600 {
-        format!("{}m {:02}s", secs / 60, secs % 60)
-    } else {
-        format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    // Largest unit wins; hours and minutes carry the next-smaller unit,
+    // seconds stand alone. The trailing seconds tier always matches.
+    let (value, suffix, rest) = [
+        (secs / 3600, "h", Some(((secs % 3600) / 60, "m"))),
+        (secs / 60, "m", Some((secs % 60, "s"))),
+        (secs, "s", None),
+    ]
+    .into_iter()
+    .find(|(value, _, _)| *value > 0)
+    .unwrap_or((secs, "s", None));
+    let mut label = format!("{value}{suffix}");
+    if let Some((rest, rest_suffix)) = rest {
+        label.push_str(&format!(" {rest:02}{rest_suffix}"));
     }
+    label
 }
 
 /// The reader header's compact metadata row: models, wall time, prompt /

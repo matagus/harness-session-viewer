@@ -1278,10 +1278,10 @@ mod ui_tests {
             concat!(
                 "{{\"type\":\"session\",\"timestamp\":\"2025-01-02T10:00:00Z\",\"cwd\":{cwd}}}\n",
                 "{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"fix the bug\"}},{{\"type\":\"image\"}}]}}}}\n",
-                "{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"timestamp\":100,\"content\":[{{\"type\":\"thinking\",\"thinking\":\"hmm\"}},{{\"type\":\"text\",\"text\":\"working on it\"}},{{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{{\"command\":\"cargo test\"}}}},{{\"type\":\"toolCall\",\"id\":\"c2\",\"name\":\"read\",\"arguments\":{{\"path\":\"src/main.rs\"}}}},{{\"type\":\"toolCall\",\"id\":\"c3\",\"name\":\"grep\",\"arguments\":{{}}}}]}}}}\n",
-                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"isError\":true,\"timestamp\":900,\"content\":[{{\"type\":\"text\",\"text\":{output}}}]}}}}\n",
-                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c2\",\"timestamp\":500,\"content\":\"file body\"}}}}\n",
-                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c3\",\"isError\":true,\"timestamp\":600,\"content\":\"\"}}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"timestamp\":1735812000100,\"content\":[{{\"type\":\"thinking\",\"thinking\":\"hmm\"}},{{\"type\":\"text\",\"text\":\"working on it\"}},{{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{{\"command\":\"cargo test\"}}}},{{\"type\":\"toolCall\",\"id\":\"c2\",\"name\":\"read\",\"arguments\":{{\"path\":\"src/main.rs\"}}}},{{\"type\":\"toolCall\",\"id\":\"c3\",\"name\":\"grep\",\"arguments\":{{}}}}]}}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"isError\":true,\"timestamp\":1735812000900,\"content\":[{{\"type\":\"text\",\"text\":{output}}}]}}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c2\",\"timestamp\":1735812000500,\"content\":\"file body\"}}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c3\",\"isError\":true,\"timestamp\":1735812000600,\"content\":\"\"}}}}\n",
                 "{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"content\":\"all done\"}}}}\n",
             ),
             cwd = serde_json::to_string(&cwd).unwrap(),
@@ -1518,9 +1518,13 @@ mod ui_tests {
         assert_eq!(f.ui.title.title(), "fix the bug");
         assert!(f.ui.title.subtitle().contains("2025-01-02"));
         assert!(f.ui.session_menu.is_sensitive());
-        // Assert: the metadata row summarises prompts, replies and tools.
+        // Assert: the metadata row summarises duration, prompts, replies
+        // and tools (header 10:00:00 → last result 10:00:00.900).
         assert!(f.ui.meta_row.is_visible());
-        assert_eq!(f.ui.meta_row.label(), "1 prompt · 2 replies · 3 tools");
+        assert_eq!(
+            f.ui.meta_row.label(),
+            "900ms · 1 prompt · 2 replies · 3 tools"
+        );
 
         // Assert: prompt heading with image count, thinking fold, one run
         // fold with three call folds, pinned error rows, final answer.
