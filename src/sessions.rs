@@ -336,10 +336,7 @@ pub fn delete(session: &Session) -> std::io::Result<()> {
 
 /// Distinct project directories, sorted, for the filter dropdown.
 pub fn projects(sessions: &[Session]) -> Vec<String> {
-    let mut cwds: Vec<String> = sessions.iter().map(|s| s.cwd.clone()).collect();
-    cwds.sort();
-    cwds.dedup();
-    cwds
+    crate::distinct_sorted(sessions.iter().map(|s| s.cwd.clone()))
 }
 
 /// True if a whitespace-delimited token looks like a pasted file path
