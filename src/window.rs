@@ -53,6 +53,9 @@ const CSS: &str = "
   background: alpha(currentColor, 0.14);
   min-height: 1px;
 }
+.meta-row {
+  color: alpha(currentColor, 0.65);
+}
 .call-rule {
   background: alpha(currentColor, 0.09);
   min-height: 1px;
@@ -77,6 +80,7 @@ struct Ui {
     sidebar_show: gtk::Button,
     state: RefCell<State>,
     list: gtk::ListBox,
+    meta_row: gtk::Label,
     reader: gtk::Box,
     reader_scroll: gtk::ScrolledWindow,
     content_stack: gtk::Stack,
@@ -245,23 +249,45 @@ fn project_label() -> gtk::Label {
         .build()
 }
 
-fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
-    let (sidebar_toolbar, sidebar_toggle, search, project_filter, list, jumps) =
-        build_sidebar(&projects);
-
-    // Reader: transcript items stacked in a scrollable column.
+/// The reader pane: a compact metadata row above the transcript column,
+/// both inside one scrollable view. The row is filled in per session by
+/// render_reader.
+fn build_reader() -> (gtk::Label, gtk::Box, gtk::ScrolledWindow) {
+    let meta_row = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .selectable(true)
+        .css_classes(["meta-row", "caption"])
+        .margin_top(12)
+        .margin_start(24)
+        .margin_end(24)
+        .visible(false)
+        .build();
     let reader = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(14)
-        .margin_top(18)
+        .margin_top(10)
         .margin_bottom(24)
         .margin_start(24)
         .margin_end(24)
         .build();
-    let reader_scroll = gtk::ScrolledWindow::builder()
-        .child(&reader)
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .build();
+    column.append(&meta_row);
+    column.append(&reader);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&column)
         .hscrollbar_policy(gtk::PolicyType::Never)
         .build();
+    (meta_row, reader, scroll)
+}
+
+fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
+    let (sidebar_toolbar, sidebar_toggle, search, project_filter, list, jumps) =
+        build_sidebar(&projects);
+
+    let (meta_row, reader, reader_scroll) = build_reader();
     let empty = adw::StatusPage::builder()
         .icon_name("system-search-symbolic")
         .title("No session selected")
@@ -327,6 +353,7 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
             filters,
         }),
         list,
+        meta_row,
         reader,
         reader_scroll,
         content_stack,
@@ -546,6 +573,9 @@ impl Ui {
         while let Some(child) = self.reader.first_child() {
             self.reader.remove(&child);
         }
+        self.meta_row
+            .set_label(&transcript::metadata_label(session.metadata()));
+        self.meta_row.set_visible(true);
         self.render_transcript(session, &state.filters);
         self.fold_all.set_label("Expand all");
         self.title.set_title(&session.title);
@@ -1248,10 +1278,10 @@ mod ui_tests {
             concat!(
                 "{{\"type\":\"session\",\"timestamp\":\"2025-01-02T10:00:00Z\",\"cwd\":{cwd}}}\n",
                 "{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"fix the bug\"}},{{\"type\":\"image\"}}]}}}}\n",
-                "{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"timestamp\":100,\"content\":[{{\"type\":\"thinking\",\"thinking\":\"hmm\"}},{{\"type\":\"text\",\"text\":\"working on it\"}},{{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{{\"command\":\"cargo test\"}}}},{{\"type\":\"toolCall\",\"id\":\"c2\",\"name\":\"read\",\"arguments\":{{\"path\":\"src/main.rs\"}}}},{{\"type\":\"toolCall\",\"id\":\"c3\",\"name\":\"grep\",\"arguments\":{{}}}}]}}}}\n",
-                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"isError\":true,\"timestamp\":900,\"content\":[{{\"type\":\"text\",\"text\":{output}}}]}}}}\n",
-                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c2\",\"timestamp\":500,\"content\":\"file body\"}}}}\n",
-                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c3\",\"isError\":true,\"timestamp\":600,\"content\":\"\"}}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"timestamp\":1735812000100,\"content\":[{{\"type\":\"thinking\",\"thinking\":\"hmm\"}},{{\"type\":\"text\",\"text\":\"working on it\"}},{{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{{\"command\":\"cargo test\"}}}},{{\"type\":\"toolCall\",\"id\":\"c2\",\"name\":\"read\",\"arguments\":{{\"path\":\"src/main.rs\"}}}},{{\"type\":\"toolCall\",\"id\":\"c3\",\"name\":\"grep\",\"arguments\":{{}}}}]}}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"isError\":true,\"timestamp\":1735812000900,\"content\":[{{\"type\":\"text\",\"text\":{output}}}]}}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c2\",\"timestamp\":1735812000500,\"content\":\"file body\"}}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c3\",\"isError\":true,\"timestamp\":1735812000600,\"content\":\"\"}}}}\n",
                 "{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"content\":\"all done\"}}}}\n",
             ),
             cwd = serde_json::to_string(&cwd).unwrap(),
@@ -1488,6 +1518,13 @@ mod ui_tests {
         assert_eq!(f.ui.title.title(), "fix the bug");
         assert!(f.ui.title.subtitle().contains("2025-01-02"));
         assert!(f.ui.session_menu.is_sensitive());
+        // Assert: the metadata row summarises duration, prompts, replies
+        // and tools (header 10:00:00 → last result 10:00:00.900).
+        assert!(f.ui.meta_row.is_visible());
+        assert_eq!(
+            f.ui.meta_row.label(),
+            "900ms · 1 prompt · 2 replies · 3 tools"
+        );
 
         // Assert: prompt heading with image count, thinking fold, one run
         // fold with three call folds, pinned error rows, final answer.
@@ -1507,6 +1544,7 @@ mod ui_tests {
         // Act: the plain session has prose only — no runs, no jumps.
         select_session(f, f.plain);
         assert!(expanders(f, "run-fold").is_empty());
+        assert_eq!(f.ui.meta_row.label(), "1 prompt · 0 replies · 0 tools");
         // The plain session still has its user prompt in the jump list.
         assert_eq!(f.ui.jump_targets.borrow().len(), 1);
     }

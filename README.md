@@ -19,6 +19,9 @@ harnesses are coming.
   runs.
 - **Transcript view**: the full conversation — prompts, replies, thinking
   and tool runs.
+- **Session metadata**: a compact row above the transcript with models,
+  duration, prompt/reply/tool counts, and token totals with cost when the
+  session logged them.
 - **Role filters** in the transcript: toggle Prompts / Narration / Tools /
   Thinking chips. Thinking and tool output start folded.
 - **Tool filters**: narrow to a specific tool name, or show only runs with

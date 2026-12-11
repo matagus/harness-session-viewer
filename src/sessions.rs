@@ -28,6 +28,45 @@ pub struct Session {
     /// The parsed conversation, kept so switching views or filters never
     /// re-reads the file.
     events: Vec<Event>,
+    /// Models, counts, duration and token cost, for the reader header.
+    meta: Metadata,
+}
+
+/// Compact per-session facts for the reader's metadata row. Everything is
+/// optional-friendly: sessions without logged usage still list models and
+/// counts, just no tokens or cost.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Metadata {
+    /// Distinct assistant models in first-seen order.
+    pub models: Vec<String>,
+    /// User prompts in the conversation.
+    pub prompts: usize,
+    /// Assistant replies (messages with content).
+    pub replies: usize,
+    /// Tool invocations.
+    pub tool_calls: usize,
+    /// Wall time from the header to the last timestamped entry, if known.
+    pub duration_ms: Option<i64>,
+    /// Token totals summed over assistant messages that logged usage.
+    pub tokens: Option<Tokens>,
+    /// Cost in USD summed over logged usage; `None` when nothing was logged.
+    pub cost_usd: Option<f64>,
+}
+
+/// Token counters summed across a session's assistant messages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+impl Tokens {
+    /// Every token category together — what "total tokens" means here.
+    pub fn total(&self) -> u64 {
+        self.input + self.output + self.cache_read + self.cache_write
+    }
 }
 
 impl Session {
@@ -76,6 +115,11 @@ impl Session {
     /// each turn's final answer marked. Parsed once at load.
     pub fn events(&self) -> &[Event] {
         &self.events
+    }
+
+    /// The compact metadata row's data, computed once at load.
+    pub fn metadata(&self) -> &Metadata {
+        &self.meta
     }
 }
 /// Appends the events one message contributes, if any.
@@ -192,6 +236,34 @@ struct Message {
     tool_call_id: String,
     #[serde(default, rename = "isError")]
     is_error: bool,
+    /// Assistant messages log which model produced them.
+    #[serde(default)]
+    model: String,
+    /// Token usage, when the harness logged it.
+    #[serde(default)]
+    usage: Option<Usage>,
+}
+
+/// The usage object Pi logs on assistant messages. Missing counters read
+/// as zero; a missing cost leaves the session's cost unknown.
+#[derive(Debug, Default, Deserialize)]
+struct Usage {
+    #[serde(default)]
+    input: u64,
+    #[serde(default)]
+    output: u64,
+    #[serde(default, rename = "cacheRead")]
+    cache_read: u64,
+    #[serde(default, rename = "cacheWrite")]
+    cache_write: u64,
+    #[serde(default)]
+    cost: Option<Cost>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Cost {
+    #[serde(default)]
+    total: f64,
 }
 
 /// Message content: a list of typed blocks. A plain string (older or
@@ -259,6 +331,119 @@ fn parse_line(line: &str) -> Option<Entry> {
     serde_json::from_str(line).ok()
 }
 
+/// Accumulates [`Metadata`] while the file streams past. Timestamps come
+/// in two shapes: ISO strings on entries, epoch milliseconds inside
+/// messages; both feed the same min/max span.
+#[derive(Default)]
+struct MetaBuilder {
+    meta: Metadata,
+    first_ms: Option<i64>,
+    last_ms: Option<i64>,
+}
+
+impl MetaBuilder {
+    /// Folds one entry into the running metadata.
+    fn observe(&mut self, entry: &Entry) {
+        match entry {
+            Entry::Header { timestamp, .. } => self.note_iso(timestamp),
+            Entry::Message { message } => self.observe_message(message),
+            Entry::Other => {}
+        }
+    }
+
+    fn observe_message(&mut self, message: &Message) {
+        self.note_ms(message.timestamp);
+        match message.role.as_str() {
+            "user" => self.meta.prompts += 1,
+            "assistant" => {
+                if !message.blocks().is_empty() {
+                    self.meta.replies += 1;
+                }
+                if !message.model.is_empty() && !self.meta.models.contains(&message.model) {
+                    self.meta.models.push(message.model.clone());
+                }
+                self.meta.tool_calls += message
+                    .blocks()
+                    .iter()
+                    .filter(|b| matches!(b, Block::ToolCall { .. }))
+                    .count();
+                if let Some(usage) = &message.usage {
+                    self.add_usage(usage);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn add_usage(&mut self, usage: &Usage) {
+        let tokens = self.meta.tokens.get_or_insert_with(Tokens::default);
+        tokens.input += usage.input;
+        tokens.output += usage.output;
+        tokens.cache_read += usage.cache_read;
+        tokens.cache_write += usage.cache_write;
+        if let Some(cost) = &usage.cost {
+            *self.meta.cost_usd.get_or_insert(0.0) += cost.total;
+        }
+    }
+
+    fn note_iso(&mut self, timestamp: &str) {
+        if let Some(ms) = iso_to_ms(timestamp) {
+            self.note_ms(ms);
+        }
+    }
+
+    fn note_ms(&mut self, ms: i64) {
+        if ms <= 0 {
+            return;
+        }
+        self.first_ms = Some(self.first_ms.map_or(ms, |f| f.min(ms)));
+        self.last_ms = Some(self.last_ms.map_or(ms, |l| l.max(ms)));
+    }
+
+    /// The finished metadata, with the wall-clock span resolved.
+    fn finish(mut self) -> Metadata {
+        self.meta.duration_ms = match (self.first_ms, self.last_ms) {
+            (Some(first), Some(last)) if last > first => Some(last - first),
+            _ => None,
+        };
+        self.meta
+    }
+}
+
+/// Parses the ISO-8601 UTC timestamps Pi writes (`2026-01-01T00:00:00Z`
+/// or with `.mmm`) into epoch milliseconds. Anything else is ignored:
+/// metadata stays best-effort, never a reason to reject a session.
+fn iso_to_ms(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 19 || b.get(4) != Some(&b'-') || b.get(10) != Some(&b'T') {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hour, minute, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut millis = 0;
+    if b.get(19) == Some(&b'.') {
+        let frac: String = s[20..].chars().take_while(|c| c.is_ascii_digit()).collect();
+        if frac.is_empty() {
+            return None;
+        }
+        let padded = format!("{:0<3}", &frac[..frac.len().min(3)]);
+        millis = padded.parse::<i64>().ok()?;
+    }
+    // Days from civil (Howard Hinnant's algorithm), valid proleptic Gregorian.
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + hour) * 60 + minute) * 60_000 + sec * 1000 + millis)
+}
+
 /// Reads one session file. Returns `None` if it has no header or no user
 /// message at all (nothing to show or search).
 pub fn load(path: &Path) -> Option<Session> {
@@ -268,9 +453,12 @@ pub fn load(path: &Path) -> Option<Session> {
     let mut title = String::new();
     let mut haystack = String::new();
     let mut events = Vec::new();
+    let mut meta = MetaBuilder::default();
     for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
         let Ok(line) = line else { break };
-        match parse_line(&line)? {
+        let entry = parse_line(&line)?;
+        meta.observe(&entry);
+        match entry {
             Entry::Header {
                 cwd: c,
                 timestamp: t,
@@ -304,6 +492,7 @@ pub fn load(path: &Path) -> Option<Session> {
         title,
         haystack,
         events,
+        meta: meta.finish(),
     })
 }
 
@@ -653,6 +842,108 @@ mod tests {
         assert!(garbage.is_none());
     }
 
+    #[test]
+    fn metadata_collects_models_counts_duration_and_usage() {
+        // Arrange: two assistant messages, distinct models, logged usage;
+        // epoch-ms message timestamps extend past the ISO header.
+        let dir = TempDir::new();
+        let lines = concat!(
+            "{\"type\":\"session\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/tmp\"}\n",
+            "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+            "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"model\":\"m1\",\"timestamp\":1767225600000,\"content\":[{\"type\":\"text\",\"text\":\"ok\"},{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\"}],\"usage\":{\"input\":100,\"output\":10,\"cacheRead\":5,\"cacheWrite\":2,\"cost\":{\"total\":0.01}}}}\n",
+            "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"timestamp\":1767225660000,\"content\":\"done\"}}\n",
+            "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"model\":\"m2\",\"content\":[{\"type\":\"text\",\"text\":\"bye\"}],\"usage\":{\"input\":200,\"output\":20,\"cost\":{\"total\":0.02}}}}\n",
+            "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"model\":\"m1\",\"content\":[{\"type\":\"text\",\"text\":\"again\"}]}}\n",
+        );
+        // Act
+        let s = load_lines(&dir, "meta.jsonl", lines);
+        let meta = s.metadata();
+        // Assert: models dedup in first-seen order; counts per role.
+        assert_eq!(meta.models, ["m1", "m2"]);
+        assert_eq!(meta.prompts, 1);
+        assert_eq!(meta.replies, 3);
+        assert_eq!(meta.tool_calls, 1);
+        // Header 00:00:00 → last message timestamp 00:01:00 = 60s.
+        assert_eq!(meta.duration_ms, Some(60_000));
+        assert_eq!(
+            meta.tokens,
+            Some(Tokens {
+                input: 300,
+                output: 30,
+                cache_read: 5,
+                cache_write: 2,
+            })
+        );
+        assert_eq!(meta.tokens.unwrap().total(), 337);
+        assert!((meta.cost_usd.unwrap() - 0.03).abs() < 1e-9);
+    }
+    #[test]
+    fn metadata_stays_empty_when_nothing_is_logged() {
+        // Arrange: the plain sample has no models, usage or usable times.
+        // Act
+        let meta = sample().metadata().clone();
+        // Assert
+        assert_eq!(
+            meta,
+            Metadata {
+                prompts: 2,
+                replies: 3,
+                tool_calls: 1,
+                ..Metadata::default()
+            }
+        );
+    }
+    #[test]
+    fn metadata_usage_tolerates_missing_counters_and_cost() {
+        // Arrange: usage with only an output counter, no cost object.
+        let dir = TempDir::new();
+        let lines = format!(
+            "{}{}{}",
+            header("2026-01-01T00:00:00Z", "/tmp"),
+            msg("user", "hi"),
+            "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\",\"usage\":{\"output\":7}}}\n",
+        );
+        // Act
+        let meta = load_lines(&dir, "partial.jsonl", &lines).metadata().clone();
+        // Assert
+        assert_eq!(
+            meta.tokens,
+            Some(Tokens {
+                output: 7,
+                ..Tokens::default()
+            })
+        );
+        assert_eq!(meta.cost_usd, None);
+        assert!(meta.models.is_empty());
+    }
+    #[test]
+    fn iso_timestamps_parse_to_epoch_millis() {
+        // Arrange & Act & Assert: known epochs and fractional seconds.
+        assert_eq!(iso_to_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            iso_to_ms("2026-01-01T00:00:00.000Z"),
+            Some(1_767_225_600_000)
+        );
+        assert_eq!(iso_to_ms("2026-01-01T00:00:00.5Z"), Some(1_767_225_600_500));
+        assert_eq!(
+            iso_to_ms("2026-11-07T13:25:04.926Z"),
+            Some(1_794_057_904_926)
+        );
+        // Leap day and year boundary stay valid.
+        assert_eq!(iso_to_ms("2024-02-29T12:00:00Z"), Some(1_709_208_000_000));
+        // Junk never panics and never parses.
+        for bad in [
+            "",
+            "t",
+            "2026-01-01",
+            "2026-13-01T00:00:00Z",
+            "2026-01-32T00:00:00Z",
+            "2026-01-01T00:00:00.Z",
+            "not-a-timestamp-at-all",
+        ] {
+            assert_eq!(iso_to_ms(bad), None, "{bad}");
+        }
+    }
     #[test]
     fn load_rejects_files_without_header_prompt_or_existence() {
         // Arrange
