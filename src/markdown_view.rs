@@ -749,6 +749,15 @@ mod widget_tests {
 
             // Act
             let container = rendered(source);
+            // CI diagnostics: write straight to fd 2, bypassing any Rust
+            // output capture or buffering.
+            fn dbg(msg: &str) {
+                use std::io::Write;
+                let _ = std::fs::File::options()
+                    .write(true)
+                    .open("/dev/stderr")
+                    .and_then(|mut f| f.write_all(msg.as_bytes()));
+            }
             let kids: Vec<gtk::Widget> = {
                 let mut out = Vec::new();
                 let mut c = container.first_child();
