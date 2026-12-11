@@ -33,30 +33,29 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::gtk_ready;
+    use crate::test_util::with_gtk;
 
     #[test]
     fn shell_wraps_content_in_the_apps_one_window() {
-        if !gtk_ready() {
-            return;
-        }
-        // Arrange: one application for this test.
-        adw::init().expect("libadwaita init");
-        let app = adw::Application::builder()
-            .application_id("io.github.matagus.HarnessSessionViewer.shell-tests")
-            .build();
-        let content = gtk::Label::new(Some("content"));
+        with_gtk(|| {
+            // Arrange: one application for this test.
+            adw::init().expect("libadwaita init");
+            let app = adw::Application::builder()
+                .application_id("io.github.matagus.HarnessSessionViewer.shell-tests")
+                .build();
+            let content = gtk::Label::new(Some("content"));
 
-        // Act
-        let shell = Shell::new(&app, &content);
+            // Act
+            let shell = Shell::new(&app, &content);
 
-        // Assert: the window belongs to the app and shows the content.
-        assert_eq!(shell.window.application().as_ref(), Some(app.upcast_ref()));
-        assert_eq!(shell.window.title().as_deref(), Some("Session Viewer"));
-        assert_eq!(
-            shell.window.content().and_downcast::<gtk::Label>(),
-            Some(content)
-        );
-        shell.window.close();
+            // Assert: the window belongs to the app and shows the content.
+            assert_eq!(shell.window.application().as_ref(), Some(app.upcast_ref()));
+            assert_eq!(shell.window.title().as_deref(), Some("Session Viewer"));
+            assert_eq!(
+                shell.window.content().and_downcast::<gtk::Label>(),
+                Some(content)
+            );
+            shell.window.close();
+        });
     }
 }

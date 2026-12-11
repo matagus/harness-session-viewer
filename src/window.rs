@@ -1086,36 +1086,36 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{EnvVar, env_guard, gtk_ready};
+    use crate::test_util::{EnvVar, env_guard, with_gtk};
 
     #[test]
     fn project_dropdown_shows_tilde_paths_and_trims_the_left() {
-        if !gtk_ready() {
-            return;
-        }
-        // Arrange
-        let _guard = env_guard();
-        let _home = EnvVar::set("HOME", "/Users/me");
-        let items: Vec<String> = ["All projects", "/Users/me/Projects/app"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        let display_items: Vec<String> = items.iter().map(|p| sessions::tilde_path(p)).collect();
+        with_gtk(move || {
+            // Arrange
+            let _guard = env_guard();
+            let _home = EnvVar::set("HOME", "/Users/me");
+            let items: Vec<String> = ["All projects", "/Users/me/Projects/app"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            let display_items: Vec<String> =
+                items.iter().map(|p| sessions::tilde_path(p)).collect();
 
-        // Act
-        let dropdown = project_dropdown(&display_items);
+            // Act
+            let dropdown = project_dropdown(&display_items);
 
-        // Assert: the model keeps the tilde-shortened labels.
-        let model = dropdown
-            .model()
-            .and_downcast::<gtk::StringList>()
-            .expect("a StringList");
-        assert_eq!(model.n_items(), 2);
-        assert_eq!(model.string(1).as_deref(), Some("~/Projects/app"));
+            // Assert: the model keeps the tilde-shortened labels.
+            let model = dropdown
+                .model()
+                .and_downcast::<gtk::StringList>()
+                .expect("a StringList");
+            assert_eq!(model.n_items(), 2);
+            assert_eq!(model.string(1).as_deref(), Some("~/Projects/app"));
 
-        // Assert: row labels ellipsize at the start, keeping the tail.
-        let label = project_label();
-        assert_eq!(label.ellipsize(), gtk::pango::EllipsizeMode::Start);
+            // Assert: row labels ellipsize at the start, keeping the tail.
+            let label = project_label();
+            assert_eq!(label.ellipsize(), gtk::pango::EllipsizeMode::Start);
+        });
     }
 }
 
@@ -1125,7 +1125,7 @@ mod tests {
 #[cfg(test)]
 mod ui_tests {
     use super::*;
-    use crate::test_util::{EnvVar, TempDir, env_guard, gtk_ready, header, msg};
+    use crate::test_util::{EnvVar, TempDir, env_guard, header, msg, with_gtk};
     use gtk4::glib;
 
     /// One shared app/UI per thread: GTK is process-wide, so every
@@ -1139,22 +1139,25 @@ mod ui_tests {
         plain: usize,
     }
 
-    thread_local! {
-        static FIX: Option<Fixture> = build_fixture();
-    }
+    /// The fixture is only ever touched on the GTK thread; the wrapper
+    /// merely lets it travel there inside the job closure.
+    struct OnGtkThread(Fixture);
+    // SAFETY: every access happens on the one GTK thread (see with_gtk).
+    unsafe impl Send for OnGtkThread {}
+    unsafe impl Sync for OnGtkThread {}
 
+    static FIX: std::sync::OnceLock<Option<OnGtkThread>> = std::sync::OnceLock::new();
+
+    /// Runs one scenario on the GTK thread against the shared fixture.
+    /// Must be called from `with_gtk`, i.e. already on that thread.
     fn with_fixture(f: impl FnOnce(&Fixture)) {
-        FIX.with(|fix| {
-            if let Some(fix) = fix.as_ref() {
-                f(fix);
-            }
-        });
+        let fix = FIX.get_or_init(|| build_fixture().map(OnGtkThread));
+        if let Some(fix) = fix.as_ref() {
+            f(&fix.0);
+        }
     }
 
     fn build_fixture() -> Option<Fixture> {
-        if !gtk_ready() {
-            return None;
-        }
         adw::init().expect("libadwaita init");
         install_css();
         let dir = TempDir::new();
@@ -1268,7 +1271,7 @@ mod ui_tests {
 
     #[test]
     fn sidebar_search_and_project_filter_narrow_the_list() {
-        with_fixture(sidebar_search_and_project_filter_narrow_the_list_inner);
+        with_gtk(|| with_fixture(sidebar_search_and_project_filter_narrow_the_list_inner));
     }
 
     fn sidebar_search_and_project_filter_narrow_the_list_inner(f: &Fixture) {
@@ -1303,7 +1306,7 @@ mod ui_tests {
 
     #[test]
     fn selecting_a_session_renders_the_transcript_and_jumps() {
-        with_fixture(selecting_a_session_renders_the_transcript_and_jumps_inner);
+        with_gtk(|| with_fixture(selecting_a_session_renders_the_transcript_and_jumps_inner));
     }
 
     fn selecting_a_session_renders_the_transcript_and_jumps_inner(f: &Fixture) {
@@ -1383,7 +1386,7 @@ mod ui_tests {
 
     #[test]
     fn chips_and_advanced_filters_reshape_the_reader() {
-        with_fixture(chips_and_advanced_filters_reshape_the_reader_inner);
+        with_gtk(|| with_fixture(chips_and_advanced_filters_reshape_the_reader_inner));
     }
 
     fn chips_and_advanced_filters_reshape_the_reader_inner(f: &Fixture) {
@@ -1461,7 +1464,7 @@ mod ui_tests {
 
     #[test]
     fn fold_all_opens_and_closes_runs_and_thinking() {
-        with_fixture(fold_all_opens_and_closes_runs_and_thinking_inner);
+        with_gtk(|| with_fixture(fold_all_opens_and_closes_runs_and_thinking_inner));
     }
 
     fn fold_all_opens_and_closes_runs_and_thinking_inner(f: &Fixture) {
@@ -1490,7 +1493,7 @@ mod ui_tests {
 
     #[test]
     fn long_output_expands_through_show_all() {
-        with_fixture(long_output_expands_through_show_all_inner);
+        with_gtk(|| with_fixture(long_output_expands_through_show_all_inner));
     }
 
     fn long_output_expands_through_show_all_inner(f: &Fixture) {
@@ -1516,7 +1519,7 @@ mod ui_tests {
 
     #[test]
     fn sidebar_toggle_f9_and_drag_clamping() {
-        with_fixture(sidebar_toggle_f9_and_drag_clamping_inner);
+        with_gtk(|| with_fixture(sidebar_toggle_f9_and_drag_clamping_inner));
     }
 
     fn sidebar_toggle_f9_and_drag_clamping_inner(f: &Fixture) {
@@ -1555,7 +1558,7 @@ mod ui_tests {
 
     #[test]
     fn delete_cancel_keeps_the_session_and_confirm_removes_it() {
-        with_fixture(delete_cancel_keeps_the_session_and_confirm_removes_it_inner);
+        with_gtk(|| with_fixture(delete_cancel_keeps_the_session_and_confirm_removes_it_inner));
     }
 
     fn delete_cancel_keeps_the_session_and_confirm_removes_it_inner(f: &Fixture) {
@@ -1605,7 +1608,7 @@ mod ui_tests {
 
     #[test]
     fn delete_failure_reports_an_error_dialog() {
-        with_fixture(delete_failure_reports_an_error_dialog_inner);
+        with_gtk(|| with_fixture(delete_failure_reports_an_error_dialog_inner));
     }
 
     fn delete_failure_reports_an_error_dialog_inner(f: &Fixture) {
@@ -1659,7 +1662,7 @@ mod ui_tests {
 
     #[test]
     fn present_reuses_the_active_window() {
-        with_fixture(present_reuses_the_active_window_inner);
+        with_gtk(|| with_fixture(present_reuses_the_active_window_inner));
     }
 
     fn present_reuses_the_active_window_inner(f: &Fixture) {
@@ -1679,33 +1682,32 @@ mod ui_tests {
 
     #[test]
     fn present_builds_a_window_from_the_session_store() {
-        if !gtk_ready() {
-            return;
-        }
-        adw::init().expect("libadwaita init");
-        // Arrange: an isolated session store and config dir.
-        let _guard = env_guard();
-        let dir = TempDir::new();
-        dir.write(
-            "agent/sessions/proj/s.jsonl",
-            &format!(
-                "{}{}",
-                header("2025-01-01T00:00:00Z", "/somewhere"),
-                msg("user", "store session")
-            ),
-        );
-        let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path().join("agent"));
-        let _config = EnvVar::set("XDG_CONFIG_HOME", dir.path().join("config"));
-        let app = adw::Application::builder()
-            .application_id("io.github.matagus.HarnessSessionViewer.present-tests")
-            .build();
+        with_gtk(|| {
+            adw::init().expect("libadwaita init");
+            // Arrange: an isolated session store and config dir.
+            let _guard = env_guard();
+            let dir = TempDir::new();
+            dir.write(
+                "agent/sessions/proj/s.jsonl",
+                &format!(
+                    "{}{}",
+                    header("2025-01-01T00:00:00Z", "/somewhere"),
+                    msg("user", "store session")
+                ),
+            );
+            let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path().join("agent"));
+            let _config = EnvVar::set("XDG_CONFIG_HOME", dir.path().join("config"));
+            let app = adw::Application::builder()
+                .application_id("io.github.matagus.HarnessSessionViewer.present-tests")
+                .build();
 
-        // Act
-        present(&app);
+            // Act
+            present(&app);
 
-        // Assert: a window exists and shows the scanned session.
-        let window = app.active_window().expect("a window");
-        assert_eq!(app.windows().len(), 1);
-        window.close();
+            // Assert: a window exists and shows the scanned session.
+            let window = app.active_window().expect("a window");
+            assert_eq!(app.windows().len(), 1);
+            window.close();
+        });
     }
 }

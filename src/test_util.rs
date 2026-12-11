@@ -86,38 +86,73 @@ pub fn env_guard() -> MutexGuard<'static, ()> {
     ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// True when this thread may initialise GTK: anywhere but macOS, which
-/// only allows it on the process main thread — and `cargo test` runs
-/// every test on a spawned thread. Linux CI exercises these paths under
-/// Xvfb; locally on macOS they skip.
-pub fn gtk_init_allowed_here() -> bool {
+/// Initialises GTK for widget tests, or returns false (with a note) when
+/// this thread or environment cannot. GTK must be initialised from one
+/// thread per process — and `cargo test` runs every test on its own
+/// spawned thread — so the first caller spawns a dedicated GTK thread
+/// that lives for the rest of the process, and every widget test runs
+/// its body there. macOS additionally requires the process main thread,
+/// which `cargo test` never provides; those runs skip.
+pub fn gtk_ready() -> bool {
     #[cfg(target_os = "macos")]
     {
         #[link(name = "System")]
         unsafe extern "C" {
             fn pthread_main_np() -> std::ffi::c_int;
         }
-        unsafe { pthread_main_np() == 1 }
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        true
-    }
-}
-
-/// Initialises GTK for widget tests, or returns false (with a note) when
-/// this thread or environment cannot: macOS worker threads, headless
-/// runners without a display.
-pub fn gtk_ready() -> bool {
-    if !gtk_init_allowed_here() {
-        eprintln!("skipped: GTK init needs the main thread on macOS");
-        return false;
-    }
-    if gtk4::init().is_err() {
-        eprintln!("skipped: no display available (headless runner)");
-        return false;
+        if unsafe { pthread_main_np() } != 1 {
+            eprintln!("skipped: GTK init needs the main thread on macOS");
+            return false;
+        }
     }
     true
+}
+
+/// Runs `f` on the process-wide GTK thread, blocking until it finishes.
+/// Returns false (after a note) when GTK cannot start: macOS worker
+/// threads, headless runners without a display. Panics from `f`
+/// propagate to the calling test thread.
+pub fn with_gtk(f: impl FnOnce() + Send + 'static) -> bool {
+    use std::sync::mpsc::{Sender, channel};
+    static GTK_TX: std::sync::OnceLock<Sender<Box<dyn FnOnce() + Send>>> =
+        std::sync::OnceLock::new();
+    if !gtk_ready() {
+        return false;
+    }
+    let tx = GTK_TX.get_or_init(|| {
+        let (tx, rx) = channel::<Box<dyn FnOnce() + Send>>();
+        let (init_tx, init_rx) = channel();
+        std::thread::Builder::new()
+            .name("gtk-tests".into())
+            .spawn(move || {
+                let ok = gtk4::init().is_ok();
+                init_tx.send(ok).unwrap();
+                if !ok {
+                    return;
+                }
+                while let Ok(job) = rx.recv() {
+                    job();
+                }
+            })
+            .expect("spawn the GTK thread");
+        if !init_rx.recv().unwrap() {
+            eprintln!("skipped: no display available (headless runner)");
+        }
+        tx
+    });
+    let (done_tx, done_rx) = channel();
+    let job = Box::new(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        let _ = done_tx.send(result);
+    });
+    if tx.send(job).is_err() {
+        eprintln!("skipped: the GTK thread is gone (no display?)");
+        return false;
+    }
+    match done_rx.recv().expect("the GTK job reports back") {
+        Ok(()) => true,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
 }
 
 /// A minimal valid session header line, with the given timestamp and cwd.

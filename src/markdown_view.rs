@@ -699,12 +699,7 @@ mod tests {
 #[cfg(test)]
 mod widget_tests {
     use super::*;
-    use crate::test_util::{TempDir, gtk_ready};
-
-    /// Initialises GTK once per test binary for this module.
-    fn ready() -> bool {
-        gtk_ready()
-    }
+    use crate::test_util::{TempDir, with_gtk};
 
     /// Every label under `widget`, depth-first in child order.
     fn labels(widget: &gtk::Widget) -> Vec<gtk::Label> {
@@ -738,133 +733,128 @@ mod widget_tests {
 
     #[test]
     fn render_into_builds_native_widgets_for_every_block_kind() {
-        if !ready() {
-            return;
-        }
-        // Arrange: one of every block we render, plus HTML we ignore.
-        let source = concat!(
-            "# Title\n\n",
-            "plain **bold** text\n\n",
-            "> quoted prose\n\n",
-            "- first\n- second\n\n",
-            "3. three\n4. four\n\n",
-            "| h1 | h2 |\n| -- | -- |\n| a | b |\n\n",
-            "```rust\nfn main() {}\n```\n\n",
-            "---\n\n",
-            "<div>raw html</div>\n",
-        );
+        with_gtk(move || {
+            // Arrange: one of every block we render, plus HTML we ignore.
+            let source = concat!(
+                "# Title\n\n",
+                "plain **bold** text\n\n",
+                "> quoted prose\n\n",
+                "- first\n- second\n\n",
+                "3. three\n4. four\n\n",
+                "| h1 | h2 |\n| -- | -- |\n| a | b |\n\n",
+                "```rust\nfn main() {}\n```\n\n",
+                "---\n\n",
+                "<div>raw html</div>\n",
+            );
 
-        // Act
-        let container = rendered(source);
+            // Act
+            let container = rendered(source);
 
-        // Assert: heading clamped to title-N, paragraph, quote, two lists,
-        // table, code frame and rule — the raw HTML block adds nothing.
-        let heading = child_at(&container, 0).downcast::<gtk::Label>().unwrap();
-        assert_eq!(heading.label(), "Title");
-        assert!(heading.has_css_class("title-1"));
-        let paragraph = child_at(&container, 1).downcast::<gtk::Label>().unwrap();
-        assert_eq!(paragraph.label(), "plain <b>bold</b> text");
-        let quote = child_at(&container, 2).downcast::<gtk::Box>().unwrap();
-        assert!(quote.has_css_class("md-quote"));
-        let bullets = child_at(&container, 3).downcast::<gtk::Box>().unwrap();
-        assert!(bullets.has_css_class("md-list"));
-        let numbered = child_at(&container, 4).downcast::<gtk::Box>().unwrap();
-        let markers: Vec<String> = labels(&numbered.upcast())
-            .iter()
-            .map(|l| l.label().to_string())
-            .filter(|l| l.ends_with('.'))
-            .collect();
-        assert_eq!(markers, ["3.", "4."]);
-        let table = child_at(&container, 5).downcast::<gtk::Grid>().unwrap();
-        assert!(table.has_css_class("md-table"));
-        let header_cell = table
-            .child_at(0, 0)
-            .unwrap()
-            .downcast::<gtk::Label>()
-            .unwrap();
-        assert!(header_cell.has_css_class("heading"));
-        let body_cell = table
-            .child_at(0, 1)
-            .unwrap()
-            .downcast::<gtk::Label>()
-            .unwrap();
-        assert!(!body_cell.has_css_class("heading"));
-        let code = child_at(&container, 6)
-            .downcast::<gtk::ScrolledWindow>()
-            .unwrap();
-        assert!(code.has_css_class("md-code-frame"));
-        let code_label = code.child().unwrap().downcast::<gtk::Label>().unwrap();
-        assert_eq!(code_label.label(), "fn main() {}");
-        assert!(child_at(&container, 7).is::<gtk::Separator>());
-        assert!(child_at(&container, 7).next_sibling().is_none());
+            // Assert: heading clamped to title-N, paragraph, quote, two lists,
+            // table, code frame and rule — the raw HTML block adds nothing.
+            let heading = child_at(&container, 0).downcast::<gtk::Label>().unwrap();
+            assert_eq!(heading.label(), "Title");
+            assert!(heading.has_css_class("title-1"));
+            let paragraph = child_at(&container, 1).downcast::<gtk::Label>().unwrap();
+            assert_eq!(paragraph.label(), "plain <b>bold</b> text");
+            let quote = child_at(&container, 2).downcast::<gtk::Box>().unwrap();
+            assert!(quote.has_css_class("md-quote"));
+            let bullets = child_at(&container, 3).downcast::<gtk::Box>().unwrap();
+            assert!(bullets.has_css_class("md-list"));
+            let numbered = child_at(&container, 4).downcast::<gtk::Box>().unwrap();
+            let markers: Vec<String> = labels(&numbered.upcast())
+                .iter()
+                .map(|l| l.label().to_string())
+                .filter(|l| l.ends_with('.'))
+                .collect();
+            assert_eq!(markers, ["3.", "4."]);
+            let table = child_at(&container, 5).downcast::<gtk::Grid>().unwrap();
+            assert!(table.has_css_class("md-table"));
+            let header_cell = table
+                .child_at(0, 0)
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert!(header_cell.has_css_class("heading"));
+            let body_cell = table
+                .child_at(0, 1)
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap();
+            assert!(!body_cell.has_css_class("heading"));
+            let code = child_at(&container, 6)
+                .downcast::<gtk::ScrolledWindow>()
+                .unwrap();
+            assert!(code.has_css_class("md-code-frame"));
+            let code_label = code.child().unwrap().downcast::<gtk::Label>().unwrap();
+            assert_eq!(code_label.label(), "fn main() {}");
+            assert!(child_at(&container, 7).is::<gtk::Separator>());
+            assert!(child_at(&container, 7).next_sibling().is_none());
+        });
     }
 
     #[test]
     fn deep_headings_clamp_to_title_4_and_bullets_dot_the_list() {
-        if !ready() {
-            return;
-        }
-        // Arrange & Act
-        let container = rendered("###### deep\n\n* dot\n");
+        with_gtk(move || {
+            // Arrange & Act
+            let container = rendered("###### deep\n\n* dot\n");
 
-        // Assert
-        let heading = child_at(&container, 0).downcast::<gtk::Label>().unwrap();
-        assert!(heading.has_css_class("title-4"));
-        let list_labels = labels(&child_at(&container, 1));
-        assert_eq!(list_labels[0].label(), "•");
+            // Assert
+            let heading = child_at(&container, 0).downcast::<gtk::Label>().unwrap();
+            assert!(heading.has_css_class("title-4"));
+            let list_labels = labels(&child_at(&container, 1));
+            assert_eq!(list_labels[0].label(), "•");
+        });
     }
 
     #[test]
     fn inline_fallbacks_cover_footnotes_html_and_definitions() {
-        if !ready() {
-            return;
-        }
-        // Arrange: a footnote reference keeps its label text; inline HTML
-        // and definition nodes have no visual form.
-        let source = "see [^note] and <b>raw</b> tail\n\n[^note]: the note\n";
+        with_gtk(move || {
+            // Arrange: a footnote reference keeps its label text; inline HTML
+            // and definition nodes have no visual form.
+            let source = "see [^note] and <b>raw</b> tail\n\n[^note]: the note\n";
 
-        // Act
-        let container = rendered(source);
+            // Act
+            let container = rendered(source);
 
-        // Assert: the paragraph renders, the definition adds no widget.
-        let paragraph = child_at(&container, 0).downcast::<gtk::Label>().unwrap();
-        assert!(paragraph.label().contains("note"));
-        assert!(paragraph.label().contains("tail"));
-        assert!(child_at(&container, 0).next_sibling().is_none());
+            // Assert: the paragraph renders, the definition adds no widget.
+            let paragraph = child_at(&container, 0).downcast::<gtk::Label>().unwrap();
+            assert!(paragraph.label().contains("note"));
+            assert!(paragraph.label().contains("tail"));
+            assert!(child_at(&container, 0).next_sibling().is_none());
+        });
     }
 
     #[test]
     fn activated_links_stop_propagation_for_every_scheme() {
-        if !ready() {
-            return;
-        }
-        // Arrange: a label with the shared link handler.
-        let label = gtk::Label::new(None);
-        connect_links(&label);
+        with_gtk(move || {
+            // Arrange: a label with the shared link handler.
+            let label = gtk::Label::new(None);
+            connect_links(&label);
 
-        // Act & Assert: unknown schemes are swallowed without launching.
-        let stopped = label.emit_by_name::<bool>("activate-link", &[&"javascript:alert(1)"]);
-        assert!(stopped);
-        // Web and file schemes take their launcher branches and still stop.
-        for uri in ["https://example.invalid/", "hsv-file:/nonexistent/hsv"] {
-            let stopped = label.emit_by_name::<bool>("activate-link", &[&uri]);
-            assert!(stopped, "{uri}");
-        }
+            // Act & Assert: unknown schemes are swallowed without launching.
+            let stopped = label.emit_by_name::<bool>("activate-link", &[&"javascript:alert(1)"]);
+            assert!(stopped);
+            // Web and file schemes take their launcher branches and still stop.
+            for uri in ["https://example.invalid/", "hsv-file:/nonexistent/hsv"] {
+                let stopped = label.emit_by_name::<bool>("activate-link", &[&uri]);
+                assert!(stopped, "{uri}");
+            }
+        });
     }
 
     #[test]
     fn open_uri_reveals_files_and_directories() {
-        if !ready() {
-            return;
-        }
-        // Arrange
-        let dir = TempDir::new();
-        let file = dir.write("shown.txt", "hello");
+        with_gtk(move || {
+            // Arrange
+            let dir = TempDir::new();
+            let file = dir.write("shown.txt", "hello");
 
-        // Act & Assert: both branches dispatch without panicking; the
-        // launch itself is asynchronous and best-effort.
-        open_uri(&format!("{FILE_SCHEME}{}", file.display()), None);
-        open_uri(&format!("{FILE_SCHEME}{}", dir.path().display()), None);
+            // Act & Assert: both branches dispatch without panicking; the
+            // launch itself is asynchronous and best-effort.
+            open_uri(&format!("{FILE_SCHEME}{}", file.display()), None);
+            open_uri(&format!("{FILE_SCHEME}{}", dir.path().display()), None);
+        });
     }
 
     #[cfg(target_os = "macos")]

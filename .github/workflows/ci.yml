@@ -32,7 +32,8 @@ jobs:
       - name: Install Rust (stable, with rustfmt and clippy)
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup default stable      - uses: Swatinem/rust-cache@v2
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
       - name: cargo fmt
         run: cargo fmt --all --check
       - name: cargo clippy
