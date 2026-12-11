@@ -28,13 +28,50 @@ fn main() -> glib::ExitCode {
 /// the delete confirmation (GNOME/gtk#8416). Forcing full redraws avoids it.
 /// Must run before GTK initialises: GSK_DEBUG is parsed once, lazily.
 fn workaround_macos_dialog_flicker() {
-    if !cfg!(target_os = "macos") {
-        return;
-    }
     // Respect an explicit user choice, including an empty GSK_DEBUG.
     if std::env::var_os("GSK_DEBUG").is_some() {
         return;
     }
+    if !cfg!(target_os = "macos") {
+        return;
+    }
     // SAFETY: single-threaded here; no other thread reads the environment yet.
     unsafe { std::env::set_var("GSK_DEBUG", "full-redraw") };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::{EnvVar, env_guard};
+
+    #[test]
+    fn flicker_workaround_respects_an_explicit_gsk_debug() {
+        // Arrange
+        let _guard = env_guard();
+        let _gsk = EnvVar::set("GSK_DEBUG", "");
+
+        // Act
+        workaround_macos_dialog_flicker();
+
+        // Assert: even an empty explicit choice is left alone.
+        assert_eq!(std::env::var_os("GSK_DEBUG").as_deref(), Some("".as_ref()));
+    }
+
+    #[test]
+    fn flicker_workaround_sets_full_redraw_when_unset() {
+        // Arrange
+        let _guard = env_guard();
+        let _gsk = EnvVar::unset("GSK_DEBUG");
+
+        // Act
+        workaround_macos_dialog_flicker();
+
+        // Assert: only the macOS backend needs the workaround.
+        let expected = if cfg!(target_os = "macos") {
+            Some("full-redraw".to_string())
+        } else {
+            None
+        };
+        assert_eq!(std::env::var("GSK_DEBUG").ok(), expected);
+    }
 }

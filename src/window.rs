@@ -642,6 +642,8 @@ impl Ui {
     fn render_transcript(&self, session: &sessions::Session, filters: &Filters) {
         self.clear_jumps();
         let items = transcript::items(session.events());
+        // The tool checkboxes follow the session's full tool set, so they
+        // stay stable while chips filter parts of the transcript in or out.
         self.sync_tool_checks(&items, filters);
         let mut shown_any = false;
         for item in &items {
@@ -1084,34 +1086,11 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{EnvVar, env_guard};
-
-    /// True when this thread may initialise GTK: anywhere but macOS,
-    /// which only allows it on the process main thread — and `cargo test`
-    /// runs every test on a spawned thread.
-    fn gtk_init_allowed_here() -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            #[link(name = "System")]
-            unsafe extern "C" {
-                fn pthread_main_np() -> std::ffi::c_int;
-            }
-            unsafe { pthread_main_np() == 1 }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            true
-        }
-    }
+    use crate::test_util::{EnvVar, env_guard, gtk_ready};
 
     #[test]
     fn project_dropdown_shows_tilde_paths_and_trims_the_left() {
-        if !gtk_init_allowed_here() {
-            eprintln!("skipped: GTK init needs the main thread on macOS");
-            return;
-        }
-        if gtk::init().is_err() {
-            eprintln!("skipped: no display available (headless runner)");
+        if !gtk_ready() {
             return;
         }
         // Arrange
@@ -1137,5 +1116,596 @@ mod tests {
         // Assert: row labels ellipsize at the start, keeping the tail.
         let label = project_label();
         assert_eq!(label.ellipsize(), gtk::pango::EllipsizeMode::Start);
+    }
+}
+
+/// End-to-end widget tests: build the real window UI and drive its
+/// signals. They run on Linux CI under Xvfb; macOS worker threads and
+/// headless runners without a display skip them.
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use crate::test_util::{EnvVar, TempDir, env_guard, gtk_ready, header, msg};
+    use gtk4::glib;
+
+    /// One shared app/UI per thread: GTK is process-wide, so every
+    /// scenario runs sequentially against the same widgets. The fixture
+    /// never leaves its thread (GTK objects are not `Send`).
+    struct Fixture {
+        ui: Rc<Ui>,
+        shell: Rc<Shell>,
+        dir: TempDir,
+        rich: usize,
+        plain: usize,
+    }
+
+    thread_local! {
+        static FIX: Option<Fixture> = build_fixture();
+    }
+
+    fn with_fixture(f: impl FnOnce(&Fixture)) {
+        FIX.with(|fix| {
+            if let Some(fix) = fix.as_ref() {
+                f(fix);
+            }
+        });
+    }
+
+    fn build_fixture() -> Option<Fixture> {
+        if !gtk_ready() {
+            return None;
+        }
+        adw::init().expect("libadwaita init");
+        install_css();
+        let dir = TempDir::new();
+        let cwd = dir.path().join("proj");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let cwd = cwd.to_string_lossy().to_string();
+        let long_output = (1..=20)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let rich_content = format!(
+            concat!(
+                "{{\"type\":\"session\",\"timestamp\":\"2025-01-02T10:00:00Z\",\"cwd\":{cwd}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"fix the bug\"}},{{\"type\":\"image\"}}]}}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"timestamp\":100,\"content\":[{{\"type\":\"thinking\",\"thinking\":\"hmm\"}},{{\"type\":\"text\",\"text\":\"working on it\"}},{{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{{\"command\":\"cargo test\"}}}},{{\"type\":\"toolCall\",\"id\":\"c2\",\"name\":\"read\",\"arguments\":{{\"path\":\"src/main.rs\"}}}},{{\"type\":\"toolCall\",\"id\":\"c3\",\"name\":\"grep\",\"arguments\":{{}}}}]}}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"isError\":true,\"timestamp\":900,\"content\":[{{\"type\":\"text\",\"text\":{output}}}]}}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c2\",\"timestamp\":500,\"content\":\"file body\"}}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"toolResult\",\"toolCallId\":\"c3\",\"isError\":true,\"timestamp\":600,\"content\":\"\"}}}}\n",
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"assistant\",\"content\":\"all done\"}}}}\n",
+            ),
+            cwd = serde_json::to_string(&cwd).unwrap(),
+            output = serde_json::to_string(&long_output).unwrap(),
+        );
+        dir.write("proj/rich.jsonl", &rich_content);
+        dir.write(
+            "other/plain.jsonl",
+            &format!(
+                "{}{}",
+                header("2025-01-01T09:00:00Z", "/elsewhere"),
+                msg("user", "hello world")
+            ),
+        );
+        let all = sessions::scan(dir.path());
+        let rich = all.iter().position(|s| s.title == "fix the bug").unwrap();
+        let plain = all.iter().position(|s| s.title == "hello world").unwrap();
+        let projects = sessions::projects(&all);
+        let ui = Rc::new(build_ui(all, projects));
+        *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
+        let app = adw::Application::builder()
+            .application_id("io.github.matagus.HarnessSessionViewer.ui-tests")
+            .build();
+        let shell = Shell::new(&app, &ui.split);
+        connect_signals(&ui);
+        ui.refresh_list();
+        Some(Fixture {
+            ui,
+            shell,
+            dir,
+            rich,
+            plain,
+        })
+    }
+
+    /// Lets pending GTK/GIO callbacks (dialog responses) run.
+    fn pump() {
+        let ctx = glib::MainContext::default();
+        for _ in 0..50 {
+            while ctx.iteration(false) {}
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// Every widget under `root`, depth-first in child order.
+    fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
+        let mut out = Vec::new();
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            out.push(c.clone());
+            out.extend(descendants(&c));
+            child = c.next_sibling();
+        }
+        out
+    }
+
+    fn expanders(f: &Fixture, class: &str) -> Vec<gtk::Expander> {
+        descendants(&f.ui.reader.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Expander>().ok())
+            .filter(|e| e.has_css_class(class))
+            .collect()
+    }
+
+    fn reader_labels(f: &Fixture) -> Vec<String> {
+        descendants(&f.ui.reader.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .map(|l| l.label().to_string())
+            .collect()
+    }
+
+    /// Resets filters to defaults through the chips themselves.
+    fn reset_filters(f: &Fixture) {
+        for (button, active) in f.ui.chip_buttons.iter().zip([true, true, false, false]) {
+            button.set_active(active);
+        }
+        f.ui.errors_only.set_active(false);
+        let mut child = f.ui.tool_checks.first_child();
+        while let Some(c) = child {
+            if let Ok(check) = c.clone().downcast::<gtk::CheckButton>() {
+                check.set_active(true);
+            }
+            child = c.next_sibling();
+        }
+        f.ui.state.borrow_mut().filters.hidden_tools.clear();
+    }
+
+    fn select_row(f: &Fixture, position: i32) {
+        let row = f.ui.list.row_at_index(position).expect("a row");
+        f.ui.list.select_row(Some(&row));
+    }
+
+    #[test]
+    fn sidebar_search_and_project_filter_narrow_the_list() {
+        with_fixture(sidebar_search_and_project_filter_narrow_the_list_inner);
+    }
+
+    fn sidebar_search_and_project_filter_narrow_the_list_inner(f: &Fixture) {
+        reset_filters(f);
+        // Arrange: both sessions listed, no query.
+        f.ui.search.set_text("");
+        f.ui.project_filter.set_selected(0);
+        assert_eq!(f.ui.state.borrow().shown.len(), 2);
+
+        // Act & Assert: search narrows to the matching conversation.
+        f.ui.search.set_text("hello");
+        assert_eq!(f.ui.state.borrow().shown, vec![f.plain]);
+        assert!(f.ui.list.row_at_index(1).is_none());
+
+        // Act & Assert: the project filter narrows independently.
+        f.ui.search.set_text("");
+        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let index = f.ui.projects.iter().position(|p| p == &rich_cwd).unwrap() as u32 + 1;
+        f.ui.project_filter.set_selected(index);
+        assert_eq!(f.ui.state.borrow().shown, vec![f.rich]);
+
+        // Act & Assert: query plus project can empty the list entirely.
+        f.ui.search.set_text("nothing matches this");
+        assert!(f.ui.state.borrow().shown.is_empty());
+        assert_eq!(
+            f.ui.content_stack.visible_child_name().as_deref(),
+            Some("empty")
+        );
+        f.ui.search.set_text("");
+        f.ui.project_filter.set_selected(0);
+    }
+
+    #[test]
+    fn selecting_a_session_renders_the_transcript_and_jumps() {
+        with_fixture(selecting_a_session_renders_the_transcript_and_jumps_inner);
+    }
+
+    fn selecting_a_session_renders_the_transcript_and_jumps_inner(f: &Fixture) {
+        reset_filters(f);
+        f.ui.search.set_text("");
+        f.ui.project_filter.set_selected(0);
+
+        // Act: pick the rich session from the sidebar.
+        let position =
+            f.ui.state
+                .borrow()
+                .shown
+                .iter()
+                .position(|&i| i == f.rich)
+                .unwrap();
+        select_row(f, position as i32);
+
+        // Assert: reader visible, title set, menu enabled.
+        assert_eq!(
+            f.ui.content_stack.visible_child_name().as_deref(),
+            Some("reader")
+        );
+        assert_eq!(f.ui.title.title(), "fix the bug");
+        assert!(f.ui.title.subtitle().contains("2025-01-02"));
+        assert!(f.ui.session_menu.is_sensitive());
+
+        // Assert: prompt heading with image count, thinking fold, one run
+        // fold with three call folds, pinned error rows, final answer.
+        assert_rich_transcript(f);
+
+        // Assert: the jump list holds the prompt and scrolls to it.
+        assert_eq!(f.ui.jump_targets.borrow().len(), 1);
+        let jump_row = f.ui.jumps.row_at_index(0).expect("a jump row");
+        f.ui.jumps.emit_by_name::<()>("row-activated", &[&jump_row]);
+
+        // Act: the plain session has prose only — no runs, no jumps.
+        let position =
+            f.ui.state
+                .borrow()
+                .shown
+                .iter()
+                .position(|&i| i == f.plain)
+                .unwrap();
+        select_row(f, position as i32);
+        assert!(expanders(f, "run-fold").is_empty());
+        assert!(f.ui.jump_targets.borrow().is_empty());
+    }
+
+    /// The rich session's default rendering: prompt heading with image
+    /// count, thinking fold, one run of three calls, two pinned errors.
+    fn assert_rich_transcript(f: &Fixture) {
+        let labels = reader_labels(f);
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.contains("You · fix the bug · 1 image"))
+        );
+        assert!(labels.iter().any(|l| l == "all done"));
+        assert_eq!(expanders(f, "thinking-fold").len(), 1);
+        let runs = expanders(f, "run-fold");
+        assert_eq!(runs.len(), 1);
+        assert!(runs[0].label().unwrap().contains("Ran 3 tools · 2 failed"));
+        assert_eq!(expanders(f, "call-fold").len(), 3);
+        let errors: Vec<_> = expanders(f, "error");
+        assert_eq!(errors.len(), 2);
+        let error_labels: Vec<String> = errors
+            .iter()
+            .map(|e| e.label().unwrap_or_default().to_string())
+            .collect();
+        assert!(
+            error_labels
+                .iter()
+                .any(|l| l.contains("✗ bash failed · cargo test"))
+        );
+        assert!(error_labels.iter().any(|l| l.contains("✗ grep failed")));
+    }
+
+    #[test]
+    fn chips_and_advanced_filters_reshape_the_reader() {
+        with_fixture(chips_and_advanced_filters_reshape_the_reader_inner);
+    }
+
+    fn chips_and_advanced_filters_reshape_the_reader_inner(f: &Fixture) {
+        reset_filters(f);
+        f.ui.show_session(f.rich);
+
+        // Act: hide prompts, show thinking.
+        f.ui.chip_buttons[0].set_active(false);
+        f.ui.chip_buttons[3].set_active(true);
+        // Assert
+        assert!(!reader_labels(f).iter().any(|l| l.contains("You ·")));
+        assert_eq!(expanders(f, "thinking-fold").len(), 1);
+        assert!(f.ui.jump_targets.borrow().is_empty());
+
+        // Act: narration off still keeps the final answer.
+        f.ui.chip_buttons[1].set_active(false);
+        let labels = reader_labels(f);
+        assert!(labels.iter().any(|l| l == "all done"));
+        assert!(!labels.iter().any(|l| l == "working on it"));
+
+        // Act: tools chip on brings the run back.
+        f.ui.chip_buttons[2].set_active(true);
+        assert_eq!(expanders(f, "run-fold").len(), 1);
+
+        // Act: hiding a tool through its checkbox drops it from the run.
+        let bash = descendants(&f.ui.tool_checks.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::CheckButton>().ok())
+            .find(|c| c.label().as_deref() == Some("bash"))
+            .expect("the bash checkbox");
+        bash.set_active(false);
+        assert!(
+            f.ui.state
+                .borrow()
+                .filters
+                .hidden_tools
+                .contains(&"bash".to_string())
+        );
+        assert_eq!(expanders(f, "call-fold").len(), 2);
+        // Re-checking restores it without duplicating the hidden entry.
+        bash.set_active(true);
+        bash.set_active(true);
+        assert!(
+            !f.ui
+                .state
+                .borrow()
+                .filters
+                .hidden_tools
+                .contains(&"bash".to_string())
+        );
+
+        // Act: errors-only keeps just the failing run.
+        f.ui.errors_only.set_active(true);
+        assert_eq!(expanders(f, "run-fold").len(), 1);
+        f.ui.show_session(f.plain);
+        assert!(
+            reader_labels(f)
+                .iter()
+                .any(|l| l.contains("no conversation yet"))
+        );
+
+        // Act: everything off leaves the empty notice.
+        reset_filters(f);
+        f.ui.show_session(f.rich);
+        for button in &f.ui.chip_buttons {
+            button.set_active(false);
+        }
+        assert!(
+            reader_labels(f)
+                .iter()
+                .any(|l| l.contains("no conversation yet"))
+        );
+        reset_filters(f);
+    }
+
+    #[test]
+    fn fold_all_opens_and_closes_runs_and_thinking() {
+        with_fixture(fold_all_opens_and_closes_runs_and_thinking_inner);
+    }
+
+    fn fold_all_opens_and_closes_runs_and_thinking_inner(f: &Fixture) {
+        reset_filters(f);
+        f.ui.chip_buttons[3].set_active(true);
+        f.ui.show_session(f.rich);
+
+        // Act: expand everything.
+        f.ui.fold_all.emit_clicked();
+        // Assert: run and thinking folds open, call folds untouched.
+        assert!(expanders(f, "run-fold").iter().all(|e| e.is_expanded()));
+        assert!(
+            expanders(f, "thinking-fold")
+                .iter()
+                .all(|e| e.is_expanded())
+        );
+        assert!(expanders(f, "call-fold").iter().all(|e| !e.is_expanded()));
+        assert_eq!(f.ui.fold_all.label().as_deref(), Some("Collapse all"));
+
+        // Act: collapse everything again.
+        f.ui.fold_all.emit_clicked();
+        assert!(expanders(f, "run-fold").iter().all(|e| !e.is_expanded()));
+        assert_eq!(f.ui.fold_all.label().as_deref(), Some("Expand all"));
+        f.ui.chip_buttons[3].set_active(false);
+    }
+
+    #[test]
+    fn long_output_expands_through_show_all() {
+        with_fixture(long_output_expands_through_show_all_inner);
+    }
+
+    fn long_output_expands_through_show_all_inner(f: &Fixture) {
+        reset_filters(f);
+        f.ui.chip_buttons[2].set_active(true);
+        f.ui.show_session(f.rich);
+
+        // Arrange: the failed bash call previews 12 of its 20 lines.
+        let more = descendants(&f.ui.reader.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Button>().ok())
+            .find(|b| b.label().as_deref() == Some("Show all · 8 more lines"))
+            .expect("the show-all button");
+
+        // Act
+        more.emit_clicked();
+
+        // Assert: full output shown, button gone.
+        assert!(!more.is_visible());
+        assert!(reader_labels(f).iter().any(|l| l.contains("line 20")));
+        f.ui.chip_buttons[2].set_active(false);
+    }
+
+    #[test]
+    fn sidebar_toggle_f9_and_drag_clamping() {
+        with_fixture(sidebar_toggle_f9_and_drag_clamping_inner);
+    }
+
+    fn sidebar_toggle_f9_and_drag_clamping_inner(f: &Fixture) {
+        let paned = &f.ui.split;
+
+        // Act: collapse via the header toggle.
+        f.ui.sidebar_toggle.set_active(false);
+        // Assert: position stashed, reveal button shown.
+        assert_eq!(paned.position(), 0);
+        assert!(f.ui.sidebar_show.is_visible());
+
+        // Act: the reveal button brings the sidebar back.
+        f.ui.sidebar_show.emit_clicked();
+        assert!(f.ui.sidebar_toggle.is_active());
+        assert!(!f.ui.sidebar_show.is_visible());
+        assert!(paned.position() > 0);
+
+        // Act: F9 flips the stateful action both ways.
+        let actions = gio::ActionGroup::from(f.shell.window.clone());
+        actions.activate_action("toggle-sidebar", None);
+        assert!(!f.ui.sidebar_toggle.is_active());
+        actions.activate_action("toggle-sidebar", None);
+        assert!(f.ui.sidebar_toggle.is_active());
+
+        // Act & Assert: dragging clamps to keep both panes usable.
+        paned.set_size_request(1000, -1);
+        pump();
+        if paned.width() >= 620 {
+            paned.set_position(5);
+            assert!(paned.position() >= 260);
+            paned.set_position(paned.width());
+            assert!(paned.position() <= (paned.width() - 360).max(260));
+        }
+        paned.set_size_request(-1, -1);
+    }
+
+    #[test]
+    fn delete_cancel_keeps_the_session_and_confirm_removes_it() {
+        with_fixture(delete_cancel_keeps_the_session_and_confirm_removes_it_inner);
+    }
+
+    fn delete_cancel_keeps_the_session_and_confirm_removes_it_inner(f: &Fixture) {
+        reset_filters(f);
+        f.ui.search.set_text("");
+        f.ui.project_filter.set_selected(0);
+        let path = f.ui.state.borrow().all[f.plain].path.clone();
+        f.ui.show_session(f.plain);
+
+        // Act: cancel the confirmation.
+        f.ui.confirm_delete();
+        let dialog = f
+            .shell
+            .window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+            .expect("the confirm dialog");
+        dialog.emit_by_name::<()>("response", &[&"cancel"]);
+        pump();
+        // Assert: nothing removed.
+        assert!(path.exists());
+        assert_eq!(f.ui.state.borrow().all.len(), 2);
+
+        // Act: confirm deletion of the plain session.
+        f.ui.confirm_delete();
+        let dialog = f
+            .shell
+            .window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+            .expect("the confirm dialog");
+        dialog.emit_by_name::<()>("response", &[&"delete"]);
+        pump();
+        // Assert: file gone, list shrunk, indices shifted, reader reset.
+        assert!(!path.exists());
+        let state = f.ui.state.borrow();
+        assert_eq!(state.all.len(), 1);
+        assert!(state.current.is_none());
+        assert!(state.shown.iter().all(|&i| i < state.all.len()));
+        drop(state);
+        assert!(!f.ui.session_menu.is_sensitive());
+
+        // Act: deleting again with no selection is a no-op.
+        f.ui.confirm_delete();
+        assert!(f.shell.window.visible_dialog().is_none());
+    }
+
+    #[test]
+    fn delete_failure_reports_an_error_dialog() {
+        with_fixture(delete_failure_reports_an_error_dialog_inner);
+    }
+
+    fn delete_failure_reports_an_error_dialog_inner(f: &Fixture) {
+        // Arrange: a session whose file is already gone.
+        let ghost = f.dir.path().join("ghost.jsonl");
+        std::fs::write(
+            &ghost,
+            format!(
+                "{}{}",
+                header("2025-01-03T00:00:00Z", "/nowhere"),
+                msg("user", "ghost session")
+            ),
+        )
+        .unwrap();
+        let session = sessions::load(&ghost).unwrap();
+        std::fs::remove_file(&ghost).unwrap();
+        {
+            let mut state = f.ui.state.borrow_mut();
+            state.all.push(session);
+            state.current = Some(state.all.len() - 1);
+        }
+
+        // Act
+        f.ui.confirm_delete();
+        let dialog = f
+            .shell
+            .window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+            .expect("the confirm dialog");
+        dialog.emit_by_name::<()>("response", &[&"delete"]);
+        pump();
+
+        // Assert: the failure surfaces as an error dialog; state intact.
+        let fail = f
+            .shell
+            .window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+            .expect("the error dialog");
+        assert_eq!(
+            fail.heading().as_deref(),
+            Some("Could not delete the session")
+        );
+        fail.emit_by_name::<()>("response", &[&"ok"]);
+        pump();
+        let mut state = f.ui.state.borrow_mut();
+        state.all.pop();
+        state.current = None;
+    }
+
+    #[test]
+    fn present_reuses_the_active_window() {
+        with_fixture(present_reuses_the_active_window_inner);
+    }
+
+    fn present_reuses_the_active_window_inner(f: &Fixture) {
+        let app = f
+            .shell
+            .window
+            .application()
+            .and_downcast::<adw::Application>()
+            .expect("an application");
+
+        // Act: with a window already open, present just refocuses it.
+        present(&app);
+
+        // Assert: still exactly the one window.
+        assert_eq!(app.windows().len(), 1);
+    }
+
+    #[test]
+    fn present_builds_a_window_from_the_session_store() {
+        if !gtk_ready() {
+            return;
+        }
+        adw::init().expect("libadwaita init");
+        // Arrange: an isolated session store and config dir.
+        let _guard = env_guard();
+        let dir = TempDir::new();
+        dir.write(
+            "agent/sessions/proj/s.jsonl",
+            &format!(
+                "{}{}",
+                header("2025-01-01T00:00:00Z", "/somewhere"),
+                msg("user", "store session")
+            ),
+        );
+        let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path().join("agent"));
+        let _config = EnvVar::set("XDG_CONFIG_HOME", dir.path().join("config"));
+        let app = adw::Application::builder()
+            .application_id("io.github.matagus.HarnessSessionViewer.present-tests")
+            .build();
+
+        // Act
+        present(&app);
+
+        // Assert: a window exists and shows the scanned session.
+        let window = app.active_window().expect("a window");
+        assert_eq!(app.windows().len(), 1);
+        window.close();
     }
 }

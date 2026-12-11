@@ -86,6 +86,40 @@ pub fn env_guard() -> MutexGuard<'static, ()> {
     ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// True when this thread may initialise GTK: anywhere but macOS, which
+/// only allows it on the process main thread — and `cargo test` runs
+/// every test on a spawned thread. Linux CI exercises these paths under
+/// Xvfb; locally on macOS they skip.
+pub fn gtk_init_allowed_here() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "System")]
+        unsafe extern "C" {
+            fn pthread_main_np() -> std::ffi::c_int;
+        }
+        unsafe { pthread_main_np() == 1 }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Initialises GTK for widget tests, or returns false (with a note) when
+/// this thread or environment cannot: macOS worker threads, headless
+/// runners without a display.
+pub fn gtk_ready() -> bool {
+    if !gtk_init_allowed_here() {
+        eprintln!("skipped: GTK init needs the main thread on macOS");
+        return false;
+    }
+    if gtk4::init().is_err() {
+        eprintln!("skipped: no display available (headless runner)");
+        return false;
+    }
+    true
+}
+
 /// A minimal valid session header line, with the given timestamp and cwd.
 #[allow(dead_code)] // used by the lib tests; the bin shares this module
 pub fn header(timestamp: &str, cwd: &str) -> String {
@@ -97,4 +131,23 @@ pub fn header(timestamp: &str, cwd: &str) -> String {
 pub fn msg(role: &str, text: &str) -> String {
     let content = serde_json::to_string(text).unwrap();
     format!("{{\"type\":\"message\",\"message\":{{\"role\":\"{role}\",\"content\":{content}}}}}\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_temp_dir_is_created_and_removed_on_drop() {
+        // Arrange & Act
+        let path = {
+            let dir = TempDir::default();
+            let path = dir.path().to_path_buf();
+            assert!(path.is_dir());
+            path
+        };
+
+        // Assert: dropping the guard cleaned the directory up.
+        assert!(!path.exists());
+    }
 }
