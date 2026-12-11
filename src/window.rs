@@ -62,11 +62,37 @@ const CSS: &str = "
 }
 ";
 
+/// Which view the main pane is showing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum View {
+    Projects,
+    Sessions { project: String },
+    AllResults,
+    Reader,
+}
+
+/// What one sidebar row activates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RowKind {
+    Project(String),
+    AllResults,
+    Session(usize),
+}
+
 /// Mutable data behind the widgets.
 struct State {
     all: Vec<sessions::Session>,
-    /// Indices into `all`, in sidebar order.
+    /// Indices into `all`, in sidebar order (session rows only).
     shown: Vec<usize>,
+    /// Indices into `all` listed in the main-pane sessions view.
+    main_shown: Vec<usize>,
+    /// The kind of each sidebar row, parallel to the list's rows.
+    sidebar_kinds: Vec<RowKind>,
+    /// The main pane's current view.
+    view: View,
+    /// Where Back from the reader goes: Some(project) or None for
+    /// AllResults.
+    reader_origin: Option<String>,
     /// The session the reader is showing, if any.
     current: Option<usize>,
     /// Which transcript parts are shown; persisted on change.
@@ -85,8 +111,10 @@ struct Ui {
     reader_scroll: gtk::ScrolledWindow,
     content_stack: gtk::Stack,
     search: gtk::SearchEntry,
-    project_filter: gtk::DropDown,
-    projects: Vec<String>,
+    main_list: gtk::ListBox,
+    main_scroll: gtk::ScrolledWindow,
+    chips: gtk::Box,
+    back: gtk::Button,
     title: adw::WindowTitle,
     chip_buttons: [gtk::ToggleButton; 4],
     fold_all: gtk::Button,
@@ -110,13 +138,20 @@ pub fn present(app: &adw::Application) {
     let all = paths::sessions_dir()
         .map(|dir| sessions::scan(&dir))
         .unwrap_or_default();
-    let projects = sessions::projects(&all);
 
-    let ui = Rc::new(build_ui(all, projects));
+    let ui = Rc::new(build_ui(all));
     *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
     let _shell = Shell::new(app, &ui.split);
     connect_signals(&ui);
-    ui.refresh_list();
+    // Restore the last open project when it still exists in the store.
+    let last = prefs::load_nav().last_project;
+    let known = last
+        .as_ref()
+        .is_some_and(|p| ui.state.borrow().all.iter().any(|s| &s.cwd == p));
+    match last {
+        Some(project) if known => ui.show_project_sessions(&project),
+        _ => ui.show_projects(),
+    }
 }
 
 fn install_css() {
@@ -129,26 +164,19 @@ fn install_css() {
     );
 }
 
-/// The sidebar: search, project filter, session list.
-fn build_sidebar(
-    projects: &[String],
-) -> (
+/// The sidebar: search above the drill-down list (projects, or global
+/// search matches while a query is active).
+fn build_sidebar() -> (
     adw::ToolbarView,
     gtk::ToggleButton,
     gtk::SearchEntry,
-    gtk::DropDown,
     gtk::ListBox,
     gtk::ListBox,
 ) {
-    // Search on top, project filter under it, then the list.
     let search = gtk::SearchEntry::builder()
         .placeholder_text("Search conversations")
         .hexpand(true)
         .build();
-    let mut items = vec!["All projects".to_string()];
-    items.extend(projects.iter().map(|p| sessions::tilde_path(p)));
-
-    let project_filter = project_dropdown(&items);
     let controls = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -158,7 +186,6 @@ fn build_sidebar(
         .margin_end(6)
         .build();
     controls.append(&search);
-    controls.append(&project_filter);
 
     let list = gtk::ListBox::builder()
         .css_classes(["navigation-sidebar"])
@@ -196,57 +223,25 @@ fn build_sidebar(
     let sidebar_toolbar = adw::ToolbarView::new();
     sidebar_toolbar.add_top_bar(&sidebar_header);
     sidebar_toolbar.set_content(Some(&sidebar_box));
-    (
-        sidebar_toolbar,
-        sidebar_toggle,
-        search,
-        project_filter,
-        list,
-        jumps,
-    )
+    (sidebar_toolbar, sidebar_toggle, search, list, jumps)
 }
 
-/// The project filter dropdown. Labels show `~` for the home directory
-/// and ellipsize at the start, so a path too long for the sidebar keeps
-/// its distinctive tail (the project name) visible.
-fn project_dropdown(items: &[String]) -> gtk::DropDown {
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
-        item.downcast_ref::<gtk::ListItem>()
-            .expect("a GtkListItem")
-            .set_child(Some(&project_label()));
-    });
-    factory.connect_bind(|_, item| {
-        let item = item.downcast_ref::<gtk::ListItem>().expect("a GtkListItem");
-        let text = item
-            .item()
-            .and_then(|o| o.downcast::<gtk::StringObject>().ok())
-            .map(|s| s.string())
-            .unwrap_or_default();
-        let label = item.child().and_downcast::<gtk::Label>().expect("a label");
-        label.set_label(&text);
-        // Full path on hover, since the visible label may be trimmed.
-        label.set_tooltip_text(Some(&text));
-    });
-    let dropdown = gtk::DropDown::new(
-        Some(gtk::StringList::new(
-            &items.iter().map(String::as_str).collect::<Vec<_>>(),
-        )),
-        None::<gtk::Expression>,
-    );
-    // One factory for both the button and the popup rows.
-    dropdown.set_factory(Some(&factory));
-    dropdown.set_list_factory(Some(&factory));
-    dropdown
-}
-
-/// One dropdown row label: start-ellipsized so an over-wide path loses
-/// its left edge, not the project name at the tail.
-fn project_label() -> gtk::Label {
-    gtk::Label::builder()
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::Start)
-        .build()
+/// The main-pane sessions list: one project's sessions or the
+/// cross-project search results, reused for both.
+fn build_sessions_view() -> (gtk::ListBox, gtk::ScrolledWindow) {
+    let list = gtk::ListBox::builder()
+        .css_classes(["boxed-list"])
+        .selection_mode(gtk::SelectionMode::None)
+        .margin_top(12)
+        .margin_bottom(24)
+        .margin_start(24)
+        .margin_end(24)
+        .build();
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    (list, scroll)
 }
 
 /// The reader pane: a compact metadata row above the transcript column,
@@ -283,25 +278,34 @@ fn build_reader() -> (gtk::Label, gtk::Box, gtk::ScrolledWindow) {
     (meta_row, reader, scroll)
 }
 
-fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
-    let (sidebar_toolbar, sidebar_toggle, search, project_filter, list, jumps) =
-        build_sidebar(&projects);
+fn build_ui(all: Vec<sessions::Session>) -> Ui {
+    let (sidebar_toolbar, sidebar_toggle, search, list, jumps) = build_sidebar();
 
     let (meta_row, reader, reader_scroll) = build_reader();
     let empty = adw::StatusPage::builder()
         .icon_name("system-search-symbolic")
         .title("No session selected")
-        .description("Search your Pi sessions and pick one to read the conversation.")
+        .description("Pick a project to browse its sessions, or search to find a conversation.")
         .build();
+    let (main_list, main_scroll) = build_sessions_view();
     let content_stack = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::Crossfade)
         .build();
     content_stack.add_named(&empty, Some("empty"));
+    content_stack.add_named(&main_scroll, Some("sessions"));
     content_stack.add_named(&reader_scroll, Some("reader"));
 
     let title = adw::WindowTitle::new("Session Viewer", "");
     let content_header = adw::HeaderBar::new();
     content_header.set_title_widget(Some(&title));
+
+    // Back out of the sessions list or the reader; hidden in Projects.
+    let back = gtk::Button::builder()
+        .icon_name("go-previous-symbolic")
+        .tooltip_text("Back to projects (Esc)")
+        .visible(false)
+        .build();
+    content_header.pack_start(&back);
 
     // Reveals the sidebar again once hidden; sits where the sidebar was.
     let sidebar_show = gtk::Button::builder()
@@ -326,6 +330,8 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
 
     let filters = prefs::load();
     let (chips, chip_buttons, fold_all, errors_only, tool_checks) = build_chips(filters.clone());
+    // Transcript filters only make sense while reading a session.
+    chips.set_visible(false);
     let content_toolbar = adw::ToolbarView::new();
     content_toolbar.add_top_bar(&content_header);
     content_toolbar.add_top_bar(&chips);
@@ -348,6 +354,10 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
         sidebar_show,
         state: RefCell::new(State {
             shown: Vec::new(),
+            main_shown: Vec::new(),
+            sidebar_kinds: Vec::new(),
+            view: View::Projects,
+            reader_origin: None,
             all,
             current: None,
             filters,
@@ -358,8 +368,10 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
         reader_scroll,
         content_stack,
         search,
-        project_filter,
-        projects,
+        main_list,
+        main_scroll,
+        chips,
+        back,
         title,
         chip_buttons,
         fold_all,
@@ -462,38 +474,185 @@ fn chip(label: &str, active: bool) -> gtk::ToggleButton {
 }
 
 impl Ui {
-    /// Rebuilds the sidebar from the current query and project filter.
+    /// Rebuilds the sidebar and refreshes the main sessions list for the
+    /// current query. With a query the sidebar lists global matches under
+    /// an "All results" row; without one it lists projects.
     fn refresh_list(&self) {
         let query = self.search.text().to_string();
-        let project = match self.project_filter.selected() {
-            0 => None,
-            i => self.projects.get(i as usize - 1),
-        };
+        let searching = !query.trim().is_empty();
         let mut state = self.state.borrow_mut();
         state.shown = state
             .all
             .iter()
             .enumerate()
-            .filter(|(_, s)| project.is_none_or(|p| &s.cwd == p) && s.matches(&query))
+            .filter(|(_, s)| s.matches(&query))
             .map(|(i, _)| i)
             .collect();
-
+        state.sidebar_kinds.clear();
         while let Some(row) = self.list.row_at_index(0) {
             self.list.remove(&row);
         }
-        for &i in &state.shown {
-            self.list.append(&session_row(&state.all[i]));
+        if searching {
+            state.sidebar_kinds.push(RowKind::AllResults);
+            self.list.append(&all_results_row(state.shown.len()));
+            let shown = state.shown.clone();
+            for i in shown {
+                state.sidebar_kinds.push(RowKind::Session(i));
+                self.list.append(&session_row(&state.all[i], true));
+            }
+        } else {
+            for summary in sessions::project_summaries(&state.all) {
+                state
+                    .sidebar_kinds
+                    .push(RowKind::Project(summary.cwd.clone()));
+                self.list.append(&project_row(&summary));
+            }
         }
         drop(state);
-        self.content_stack.set_visible_child_name("empty");
-        self.title.set_subtitle("");
-        self.session_menu.set_sensitive(false);
+        self.refresh_main_list();
     }
 
-    /// Shows the transcript of `index` (into `all`) in the reader.
+    /// Refills the main-pane sessions list when it is showing: a single
+    /// project's sessions or the cross-project matches, both narrowed by
+    /// the active query.
+    fn refresh_main_list(&self) {
+        let query = self.search.text().to_string();
+        let mut state = self.state.borrow_mut();
+        let (project, with_project) = match &state.view {
+            View::Sessions { project } => (Some(project.clone()), false),
+            View::AllResults => (None, true),
+            _ => return,
+        };
+        state.main_shown = state
+            .all
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| project.as_ref().is_none_or(|p| &s.cwd == p) && s.matches(&query))
+            .map(|(i, _)| i)
+            .collect();
+        while let Some(row) = self.main_list.row_at_index(0) {
+            self.main_list.remove(&row);
+        }
+        for &i in &state.main_shown {
+            self.main_list
+                .append(&session_row(&state.all[i], with_project));
+        }
+    }
+
+    /// The default view: one row per project in the sidebar, an empty
+    /// hint in the main pane.
+    fn show_projects(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.view = View::Projects;
+            state.current = None;
+            state.reader_origin = None;
+            state.main_shown.clear();
+        }
+        prefs::save_nav(&prefs::Nav { last_project: None });
+        self.clear_jumps();
+        self.content_stack.set_visible_child_name("empty");
+        self.title.set_title("Session Viewer");
+        self.title.set_subtitle("");
+        self.sync_view_widgets();
+        self.refresh_list();
+    }
+
+    /// Opens one project's sessions in the main pane.
+    fn show_project_sessions(&self, cwd: &str) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.view = View::Sessions {
+                project: cwd.to_string(),
+            };
+            state.current = None;
+            state.reader_origin = None;
+        }
+        prefs::save_nav(&prefs::Nav {
+            last_project: Some(cwd.to_string()),
+        });
+        self.clear_jumps();
+        self.title.set_title(&basename(cwd));
+        self.content_stack.set_visible_child_name("sessions");
+        self.main_scroll.vadjustment().set_value(0.0);
+        self.refresh_main_list();
+        self.update_sessions_subtitle();
+        self.sync_view_widgets();
+    }
+
+    /// Opens the cross-project search results in the main pane.
+    fn show_all_results(&self) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.view = View::AllResults;
+            state.current = None;
+            state.reader_origin = None;
+        }
+        self.clear_jumps();
+        self.title.set_title("All results");
+        self.content_stack.set_visible_child_name("sessions");
+        self.main_scroll.vadjustment().set_value(0.0);
+        self.refresh_main_list();
+        self.update_sessions_subtitle();
+        self.sync_view_widgets();
+    }
+
+    /// Subtitle of the sessions view: full path + count, or the query.
+    fn update_sessions_subtitle(&self) {
+        let state = self.state.borrow();
+        let count = state.main_shown.len();
+        let plural = if count == 1 { "session" } else { "sessions" };
+        let subtitle = match &state.view {
+            View::Sessions { project } => {
+                format!("{} · {count} {plural}", sessions::tilde_path(project))
+            }
+            View::AllResults => format!("“{}” · {count} {plural}", self.search.text()),
+            _ => String::new(),
+        };
+        self.title.set_subtitle(&subtitle);
+    }
+
+    /// Header widgets follow the view: Back outside Projects, chips and
+    /// session menu only in the reader.
+    fn sync_view_widgets(&self) {
+        let state = self.state.borrow();
+        let reader = state.view == View::Reader;
+        self.back.set_visible(state.view != View::Projects);
+        self.chips.set_visible(reader);
+        self.session_menu.set_sensitive(reader);
+    }
+
+    /// Back: reader → its originating sessions list; sessions lists →
+    /// projects. A no-op in the projects view.
+    fn go_back(&self) {
+        let (view, origin) = {
+            let state = self.state.borrow();
+            (state.view.clone(), state.reader_origin.clone())
+        };
+        match view {
+            View::Reader => match origin {
+                Some(project) => self.show_project_sessions(&project),
+                None => self.show_all_results(),
+            },
+            View::Sessions { .. } | View::AllResults => self.show_projects(),
+            View::Projects => {}
+        }
+    }
+
+    /// Shows the transcript of `index` (into `all`) in the reader,
+    /// remembering which sessions list to return to.
     fn show_session(&self, index: usize) {
-        self.state.borrow_mut().current = Some(index);
-        self.session_menu.set_sensitive(true);
+        {
+            let mut state = self.state.borrow_mut();
+            state.reader_origin = match &state.view {
+                View::Sessions { project } => Some(project.clone()),
+                View::AllResults => None,
+                _ => state.reader_origin.clone(),
+            };
+            state.view = View::Reader;
+            state.current = Some(index);
+        }
+        self.sync_view_widgets();
         self.render_reader();
     }
 
@@ -551,15 +710,34 @@ impl Ui {
                     let pos = state.all.iter().position(|s| s.path == path).unwrap();
                     state.all.remove(pos);
                     state.current = None;
-                    for i in state.shown.iter_mut() {
-                        if *i > pos {
-                            *i -= 1;
-                        }
-                    }
+                    shift_indices(&mut state.shown, pos);
+                    shift_indices(&mut state.main_shown, pos);
                 }
-                ui.refresh_list();
+                ui.after_delete(Some(session.cwd.clone()));
             },
         );
+    }
+
+    /// After a deletion: rebuild both lists; fall back to Projects when
+    /// the open project lost its last session, or return to the origin
+    /// list when the deleted session was the one being read.
+    fn after_delete(&self, deleted_cwd: Option<String>) {
+        let (view, origin) = {
+            let state = self.state.borrow();
+            (state.view.clone(), state.reader_origin.clone())
+        };
+        let project_gone = |p: &str| {
+            deleted_cwd.as_deref() == Some(p) && !self.state.borrow().all.iter().any(|s| s.cwd == p)
+        };
+        match view {
+            View::Sessions { project } if project_gone(&project) => self.show_projects(),
+            View::Reader => match origin {
+                Some(project) if project_gone(&project) => self.show_projects(),
+                Some(project) => self.show_project_sessions(&project),
+                None => self.show_all_results(),
+            },
+            _ => self.refresh_list(),
+        }
     }
 
     /// Fills the reader from the current session.
@@ -913,8 +1091,93 @@ fn mono_label(text: &str) -> gtk::Label {
     label
 }
 
-/// One sidebar row: first prompt, then date and project basename.
-fn session_row(session: &sessions::Session) -> gtk::ListBoxRow {
+/// Drops the deleted index from a shown-list and shifts the rest down.
+fn shift_indices(list: &mut Vec<usize>, pos: usize) {
+    list.retain(|&i| i != pos);
+    for i in list.iter_mut() {
+        if *i > pos {
+            *i -= 1;
+        }
+    }
+}
+
+/// The last path component — a project's display name.
+fn basename(cwd: &str) -> String {
+    cwd.rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cwd)
+        .to_string()
+}
+
+/// One project row: bold basename over parent dir, session count and
+/// last activity. The path caption ellipsizes at the start so an
+/// over-wide path keeps its distinctive tail visible.
+fn project_row(summary: &sessions::ProjectSummary) -> gtk::ListBoxRow {
+    let title = gtk::Label::builder()
+        .label(basename(&summary.cwd))
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .build();
+    let parent = sessions::tilde_path(
+        summary
+            .cwd
+            .rsplit_once('/')
+            .map(|(p, _)| p)
+            .unwrap_or(&summary.cwd),
+    );
+    let plural = if summary.count == 1 {
+        "session"
+    } else {
+        "sessions"
+    };
+    let last = summary
+        .last_timestamp
+        .get(..10)
+        .unwrap_or(&summary.last_timestamp);
+    let caption = gtk::Label::builder()
+        .label(format!(
+            "{parent} · {} {plural} · last {last}",
+            summary.count
+        ))
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::Start)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    caption.set_tooltip_text(Some(&sessions::tilde_path(&summary.cwd)));
+    let row_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .margin_top(6)
+        .margin_bottom(6)
+        .build();
+    row_box.append(&title);
+    row_box.append(&caption);
+    gtk::ListBoxRow::builder().child(&row_box).build()
+}
+
+/// The header row of a search: opens the cross-project results list.
+fn all_results_row(count: usize) -> gtk::ListBoxRow {
+    let label = gtk::Label::builder()
+        .label(format!("All results ({count})"))
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .hexpand(true)
+        .build();
+    let row_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .margin_top(6)
+        .margin_bottom(6)
+        .build();
+    row_box.append(&gtk::Image::from_icon_name("system-search-symbolic"));
+    row_box.append(&label);
+    gtk::ListBoxRow::builder().child(&row_box).build()
+}
+
+/// One session row: first prompt, then date and — when the list spans
+/// projects — the project basename.
+fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxRow {
     let label = gtk::Label::builder()
         .label(&session.title)
         .xalign(0.0)
@@ -922,18 +1185,14 @@ fn session_row(session: &sessions::Session) -> gtk::ListBoxRow {
         .lines(2)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
-    let project = session
-        .cwd
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&session.cwd);
+    let date = session.timestamp.get(..10).unwrap_or(&session.timestamp);
+    let caption_text = if with_project {
+        format!("{date} · {}", basename(&session.cwd))
+    } else {
+        date.to_string()
+    };
     let caption = gtk::Label::builder()
-        .label(format!(
-            "{} · {}",
-            session.timestamp.get(..10).unwrap_or(&session.timestamp),
-            project
-        ))
+        .label(caption_text)
         .xalign(0.0)
         .css_classes(["dim-label", "caption"])
         .build();
@@ -981,6 +1240,12 @@ fn connect_signals(ui: &Rc<Ui>) {
         delete.connect_activate(move |_, _| ui2.confirm_delete());
     }
     actions.add_action(&delete);
+    let back = gio::SimpleAction::new("back", None);
+    {
+        let ui2 = ui.clone();
+        back.connect_activate(move |_, _| ui2.go_back());
+    }
+    actions.add_action(&back);
     connect_sidebar(ui, &actions);
     ui.split.insert_action_group("session", Some(&actions));
     connect_signals_rest(ui);
@@ -1022,6 +1287,7 @@ fn connect_sidebar(ui: &Rc<Ui>, actions: &gio::SimpleActionGroup) {
     let app = gtk::gio::Application::default().and_then(|a| a.downcast::<gtk::Application>().ok());
     if let Some(app) = app {
         app.set_accels_for_action("session.toggle-sidebar", &["F9"]);
+        app.set_accels_for_action("session.back", &["Escape"]);
     }
     // Clamp dragging so neither pane collapses to nothing; the
     // sidebar hides only through the toggle.
@@ -1050,8 +1316,21 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
     }
     {
         let ui2 = ui.clone();
-        ui.project_filter
-            .connect_selected_notify(move |_| ui2.refresh_list());
+        ui.back.connect_clicked(move |_| ui2.go_back());
+    }
+    {
+        let ui2 = ui.clone();
+        ui.main_list.connect_row_activated(move |_, row| {
+            let index = ui2
+                .state
+                .borrow()
+                .main_shown
+                .get(row.index() as usize)
+                .copied();
+            if let Some(index) = index {
+                ui2.show_session(index);
+            }
+        });
     }
     {
         let ui2 = ui.clone();
@@ -1102,12 +1381,18 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
     {
         let ui2 = ui.clone();
         ui.list.connect_row_selected(move |_, row| {
-            if let Some(row) = row {
-                let position = row.index() as usize;
-                let index = ui2.state.borrow().shown.get(position).copied();
-                if let Some(index) = index {
-                    ui2.show_session(index);
-                }
+            let Some(row) = row else { return };
+            let kind = ui2
+                .state
+                .borrow()
+                .sidebar_kinds
+                .get(row.index() as usize)
+                .cloned();
+            match kind {
+                Some(RowKind::Project(cwd)) => ui2.show_project_sessions(&cwd),
+                Some(RowKind::AllResults) => ui2.show_all_results(),
+                Some(RowKind::Session(index)) => ui2.show_session(index),
+                None => {}
             }
         });
     }
@@ -1119,33 +1404,46 @@ mod tests {
     use crate::test_util::{EnvVar, env_guard, with_gtk};
 
     #[test]
-    fn project_dropdown_shows_tilde_paths_and_trims_the_left() {
+    fn project_row_shows_basename_count_and_start_ellipsized_path() {
         with_gtk(move || {
             // Arrange
             let _guard = env_guard();
             let _home = EnvVar::set("HOME", "/Users/me");
-            let items: Vec<String> = ["All projects", "/Users/me/Projects/app"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect();
-            let display_items: Vec<String> =
-                items.iter().map(|p| sessions::tilde_path(p)).collect();
+            let summary = sessions::ProjectSummary {
+                cwd: "/Users/me/Projects/app".to_string(),
+                count: 2,
+                last_timestamp: "2025-01-02T10:00:00Z".to_string(),
+            };
 
             // Act
-            let dropdown = project_dropdown(&display_items);
+            let row = project_row(&summary);
+            let labels: Vec<gtk::Label> = descendants_of(&row.clone().upcast())
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                .collect();
 
-            // Assert: the model keeps the tilde-shortened labels.
-            let model = dropdown
-                .model()
-                .and_downcast::<gtk::StringList>()
-                .expect("a StringList");
-            assert_eq!(model.n_items(), 2);
-            assert_eq!(model.string(1).as_deref(), Some("~/Projects/app"));
-
-            // Assert: row labels ellipsize at the start, keeping the tail.
-            let label = project_label();
-            assert_eq!(label.ellipsize(), gtk::pango::EllipsizeMode::Start);
+            // Assert: bold basename, tilde path + count + last activity.
+            assert_eq!(labels[0].label(), "app");
+            assert_eq!(
+                labels[1].label(),
+                "~/Projects · 2 sessions · last 2025-01-02"
+            );
+            // The path caption trims its left edge, keeping the tail.
+            assert_eq!(labels[1].ellipsize(), gtk::pango::EllipsizeMode::Start);
+            assert_eq!(labels[1].tooltip_text().as_deref(), Some("~/Projects/app"));
         });
+    }
+
+    /// Every widget under `root`, depth-first (test-local copy).
+    fn descendants_of(root: &gtk::Widget) -> Vec<gtk::Widget> {
+        let mut out = Vec::new();
+        let mut child = root.first_child();
+        while let Some(c) = child {
+            out.push(c.clone());
+            out.extend(descendants_of(&c));
+            child = c.next_sibling();
+        }
+        out
     }
 }
 
@@ -1196,21 +1494,21 @@ mod ui_tests {
                 .and_then(|mut f| f.write_all(format!("{msg}\n").as_bytes()));
         }
         dbg(&format!(
-            "scenario start: all={} shown={:?} current={:?} query={:?} sel={} filters={:?}",
+            "scenario start: all={} shown={:?} current={:?} query={:?} view={:?} filters={:?}",
             fix.ui.state.borrow().all.len(),
             fix.ui.state.borrow().shown,
             fix.ui.state.borrow().current,
             fix.ui.search.text(),
-            fix.ui.project_filter.selected(),
+            fix.ui.state.borrow().view,
             fix.ui.state.borrow().filters,
         ));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(fix)));
         dbg(&format!(
-            "scenario end: all={} shown={:?} query={:?} sel={} filters={:?}",
+            "scenario end: all={} shown={:?} query={:?} view={:?} filters={:?}",
             fix.ui.state.borrow().all.len(),
             fix.ui.state.borrow().shown,
             fix.ui.search.text(),
-            fix.ui.project_filter.selected(),
+            fix.ui.state.borrow().view,
             fix.ui.state.borrow().filters,
         ));
         if let Err(payload) = &result {
@@ -1259,8 +1557,7 @@ mod ui_tests {
         }
         f.ui.sidebar_toggle.set_active(true);
         set_query(f, "");
-        f.ui.project_filter.set_selected(0);
-        f.ui.refresh_list();
+        f.ui.show_projects();
     }
 
     fn build_fixture() -> Option<Fixture> {
@@ -1292,8 +1589,7 @@ mod ui_tests {
         let all = sessions::scan(dir.path());
         let rich = all.iter().position(|s| s.title == "fix the bug").unwrap();
         let plain = all.iter().position(|s| s.title == "hello world").unwrap();
-        let projects = sessions::projects(&all);
-        let ui = Rc::new(build_ui(all, projects));
+        let ui = Rc::new(build_ui(all));
         *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
         let app = adw::Application::builder()
             .application_id("io.github.matagus.HarnessSessionViewer.ui-tests")
@@ -1303,7 +1599,7 @@ mod ui_tests {
             .expect("register app");
         let shell = Shell::new(&app, &ui.split);
         connect_signals(&ui);
-        ui.refresh_list();
+        ui.show_projects();
         Some(Fixture {
             ui,
             shell,
@@ -1380,24 +1676,37 @@ mod ui_tests {
         f.ui.search.emit_by_name::<()>("search-changed", &[]);
     }
 
-    fn select_row(f: &Fixture, position: i32) {
+    /// Activates a sidebar row by position, driving the same dispatch the
+    /// row-selected handler uses (notifications can defer without a loop).
+    fn activate_sidebar(f: &Fixture, position: i32) {
         let row = f.ui.list.row_at_index(position).expect("a row");
         f.ui.list.select_row(Some(&row));
+        let kind = f.ui.state.borrow().sidebar_kinds[position as usize].clone();
+        match kind {
+            RowKind::Project(cwd) => f.ui.show_project_sessions(&cwd),
+            RowKind::AllResults => f.ui.show_all_results(),
+            RowKind::Session(index) => f.ui.show_session(index),
+        }
     }
 
-    /// Picks a session in the sidebar and shows it. The row-selected
-    /// notification can be deferred without a main loop, so drive the
-    /// same path explicitly.
+    /// Picks a session through the drill-down: Projects → its project's
+    /// sessions list → the session row. Row notifications can be deferred
+    /// without a main loop, so drive the same paths explicitly.
     fn select_session(f: &Fixture, index: usize) {
+        let cwd = f.ui.state.borrow().all[index].cwd.clone();
+        f.ui.show_project_sessions(&cwd);
         let position =
             f.ui.state
                 .borrow()
-                .shown
+                .main_shown
                 .iter()
                 .position(|&i| i == index)
                 .unwrap();
-        select_row(f, position as i32);
-        f.ui.show_session(index);
+        let row = f.ui.main_list.row_at_index(position as i32).expect("a row");
+        f.ui.main_list.emit_by_name::<()>("row-activated", &[&row]);
+        if f.ui.state.borrow().current != Some(index) {
+            f.ui.show_session(index);
+        }
     }
 
     /// The visible alert dialog (confirm or error).
@@ -1448,26 +1757,20 @@ mod ui_tests {
     }
 
     #[test]
-    fn sidebar_search_and_project_filter_narrow_the_list() {
-        with_gtk(|| with_fixture(sidebar_search_and_project_filter_narrow_the_list_inner));
+    fn search_and_project_drilldown_narrow_the_lists() {
+        with_gtk(|| with_fixture(search_and_project_drilldown_narrow_the_lists_inner));
     }
 
-    fn sidebar_search_and_project_filter_narrow_the_list_inner(f: &Fixture) {
+    fn search_and_project_drilldown_narrow_the_lists_inner(f: &Fixture) {
         reset_filters(f);
-        // Arrange: both sessions listed, no query.
+        // Arrange: projects view, one row per project, no query.
         set_query(f, "");
-        f.ui.project_filter.set_selected(0);
-        f.ui.refresh_list();
-        assert_eq!(
-            f.ui.state.borrow().shown.len(),
-            2,
-            "all={:?} query={:?} sel={}",
-            session_titles(f),
-            f.ui.search.text(),
-            f.ui.project_filter.selected()
-        );
+        f.ui.show_projects();
+        assert!(f.ui.list.row_at_index(0).is_some());
+        assert_eq!(f.ui.state.borrow().sidebar_kinds.len(), 2);
 
-        // Act & Assert: search narrows to the matching conversation.
+        // Act & Assert: search narrows the sidebar to matching sessions
+        // under an All-results header row.
         set_query(f, "hello");
         assert_eq!(
             f.ui.state.borrow().shown,
@@ -1476,24 +1779,21 @@ mod ui_tests {
             f.ui.search.text(),
             session_titles(f)
         );
-        assert!(f.ui.list.row_at_index(1).is_none());
+        assert_eq!(f.ui.state.borrow().sidebar_kinds[0], RowKind::AllResults);
+        assert!(f.ui.list.row_at_index(2).is_none());
 
-        // Act & Assert: the project filter narrows independently.
+        // Act & Assert: drilling into a project narrows the main list.
         set_query(f, "");
         let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
-        let index = f.ui.projects.iter().position(|p| p == &rich_cwd).unwrap() as u32 + 1;
-        f.ui.project_filter.set_selected(index);
-        assert_eq!(f.ui.state.borrow().shown, vec![f.rich]);
+        f.ui.show_project_sessions(&rich_cwd);
+        assert_eq!(f.ui.state.borrow().main_shown, vec![f.rich]);
 
-        // Act & Assert: query plus project can empty the list entirely.
+        // Act & Assert: query plus project can empty the main list.
         set_query(f, "nothing matches this");
-        assert!(f.ui.state.borrow().shown.is_empty());
-        assert_eq!(
-            f.ui.content_stack.visible_child_name().as_deref(),
-            Some("empty")
-        );
+        assert!(f.ui.state.borrow().main_shown.is_empty());
+        assert!(f.ui.main_list.row_at_index(0).is_none());
         set_query(f, "");
-        f.ui.project_filter.set_selected(0);
+        f.ui.show_projects();
     }
 
     #[test]
@@ -1504,10 +1804,9 @@ mod ui_tests {
     fn selecting_a_session_renders_the_transcript_and_jumps_inner(f: &Fixture) {
         reset_filters(f);
         set_query(f, "");
-        f.ui.project_filter.set_selected(0);
-        f.ui.refresh_list();
+        f.ui.show_projects();
 
-        // Act: pick the rich session from the sidebar.
+        // Act: pick the rich session through the drill-down.
         select_session(f, f.rich);
 
         // Assert: reader visible, title set, menu enabled.
@@ -1811,10 +2110,8 @@ mod ui_tests {
     fn delete_cancel_keeps_the_session_and_confirm_removes_it_inner(f: &Fixture) {
         reset_filters(f);
         set_query(f, "");
-        f.ui.project_filter.set_selected(0);
-        f.ui.refresh_list();
         let path = f.ui.state.borrow().all[f.plain].path.clone();
-        f.ui.show_session(f.plain);
+        select_session(f, f.plain);
 
         // Act: cancel the confirmation.
         f.ui.confirm_delete();
@@ -1831,13 +2128,20 @@ mod ui_tests {
         dialog.emit_by_name::<()>("response", &[&"delete"]);
         pump();
         // Assert: file gone, list shrunk, indices shifted, reader reset.
+        // The plain session was /elsewhere's only one, so its project is
+        // gone and the view falls back to Projects.
         assert!(!path.exists());
         let state = f.ui.state.borrow();
         assert_eq!(state.all.len(), 1);
         assert!(state.current.is_none());
+        assert_eq!(state.view, View::Projects);
         assert!(state.shown.iter().all(|&i| i < state.all.len()));
         drop(state);
         assert!(!f.ui.session_menu.is_sensitive());
+        assert_eq!(
+            f.ui.content_stack.visible_child_name().as_deref(),
+            Some("empty")
+        );
 
         // Act: deleting again with no selection is a no-op (no new dialog
         // content; the store is unchanged).
@@ -1893,6 +2197,312 @@ mod ui_tests {
         let mut state = f.ui.state.borrow_mut();
         state.all.pop();
         state.current = None;
+    }
+
+    #[test]
+    fn projects_view_lists_projects_newest_first_and_drills_down() {
+        with_gtk(|| with_fixture(projects_view_lists_projects_newest_first_and_drills_down_inner));
+    }
+
+    fn projects_view_lists_projects_newest_first_and_drills_down_inner(f: &Fixture) {
+        reset_filters(f);
+        // Arrange: the fixture's two projects; rich (Jan 2) is newer than
+        // plain (Jan 1), so its project sorts first.
+        set_query(f, "");
+        f.ui.show_projects();
+        let kinds = f.ui.state.borrow().sidebar_kinds.clone();
+        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        let plain_cwd = f.ui.state.borrow().all[f.plain].cwd.clone();
+        assert_eq!(
+            kinds,
+            vec![
+                RowKind::Project(rich_cwd.clone()),
+                RowKind::Project(plain_cwd)
+            ]
+        );
+        assert_eq!(
+            f.ui.content_stack.visible_child_name().as_deref(),
+            Some("empty")
+        );
+        assert!(!f.ui.back.is_visible());
+
+        // Act: click the first project row.
+        activate_sidebar(f, 0);
+
+        // Assert: main pane swaps to that project's sessions.
+        assert_eq!(
+            f.ui.content_stack.visible_child_name().as_deref(),
+            Some("sessions")
+        );
+        assert_eq!(f.ui.state.borrow().main_shown, vec![f.rich]);
+        assert_eq!(f.ui.title.title(), basename(&rich_cwd));
+        assert!(f.ui.title.subtitle().contains("1 session"));
+        assert!(f.ui.back.is_visible());
+        // Single-project rows drop the redundant project caption.
+        assert_eq!(main_row_captions(f), vec!["2025-01-02"]);
+
+        // Act & Assert: back returns to Projects.
+        f.ui.back.emit_clicked();
+        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        assert_eq!(
+            f.ui.content_stack.visible_child_name().as_deref(),
+            Some("empty")
+        );
+        assert!(!f.ui.back.is_visible());
+    }
+
+    /// Caption labels of the main-pane session rows, in order.
+    fn main_row_captions(f: &Fixture) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while let Some(row) = f.ui.main_list.row_at_index(i) {
+            let labels: Vec<String> = descendants(&row.clone().upcast())
+                .into_iter()
+                .filter_map(|w| w.downcast::<gtk::Label>().ok())
+                .map(|l| l.label().to_string())
+                .collect();
+            out.push(labels.last().cloned().unwrap_or_default());
+            i += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn reader_back_returns_to_the_originating_sessions_view() {
+        with_gtk(|| with_fixture(reader_back_returns_to_the_originating_sessions_view_inner));
+    }
+
+    fn reader_back_returns_to_the_originating_sessions_view_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+
+        // Act: open a session from a project's list, then go back.
+        select_session(f, f.rich);
+        assert_eq!(f.ui.state.borrow().view, View::Reader);
+        f.ui.go_back();
+        // Assert: back in the same project's sessions view.
+        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        assert_eq!(
+            f.ui.state.borrow().view,
+            View::Sessions { project: rich_cwd }
+        );
+        assert_eq!(
+            f.ui.content_stack.visible_child_name().as_deref(),
+            Some("sessions")
+        );
+
+        // Act: open a session from All results, then go back.
+        set_query(f, "hello");
+        activate_sidebar(f, 0); // the All-results row
+        assert_eq!(f.ui.state.borrow().view, View::AllResults);
+        let row = f.ui.main_list.row_at_index(0).expect("a result row");
+        f.ui.main_list.emit_by_name::<()>("row-activated", &[&row]);
+        if f.ui.state.borrow().current != Some(f.plain) {
+            f.ui.show_session(f.plain);
+        }
+        assert_eq!(f.ui.state.borrow().view, View::Reader);
+        f.ui.go_back();
+        // Assert: back in All results, query intact.
+        assert_eq!(f.ui.state.borrow().view, View::AllResults);
+        assert_eq!(f.ui.search.text(), "hello");
+        assert_eq!(f.ui.state.borrow().main_shown, vec![f.plain]);
+
+        // Act & Assert: one more back lands in Projects.
+        f.ui.go_back();
+        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        set_query(f, "");
+    }
+
+    #[test]
+    fn all_results_row_opens_cross_project_matches_and_clearing_restores() {
+        with_gtk(|| {
+            with_fixture(all_results_row_opens_cross_project_matches_and_clearing_restores_inner)
+        });
+    }
+
+    fn all_results_row_opens_cross_project_matches_and_clearing_restores_inner(f: &Fixture) {
+        reset_filters(f);
+        // Arrange: "o" occurs in both conversations, so both match.
+        set_query(f, "o");
+        let shown = f.ui.state.borrow().shown.clone();
+        assert_eq!(shown.len(), 2, "all={:?}", session_titles(f));
+        assert_eq!(f.ui.state.borrow().sidebar_kinds[0], RowKind::AllResults);
+        let header = f.ui.list.row_at_index(0).expect("the header row");
+        let labels: Vec<String> = descendants(&header.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .map(|l| l.label().to_string())
+            .collect();
+        assert!(labels.iter().any(|l| l == "All results (2)"), "{labels:?}");
+
+        // Act: activate the All-results row.
+        activate_sidebar(f, 0);
+
+        // Assert: cross-project matches in the main pane, captions keep
+        // the project basename.
+        assert_eq!(f.ui.state.borrow().view, View::AllResults);
+        assert_eq!(f.ui.state.borrow().main_shown, shown);
+        assert_eq!(f.ui.title.title(), "All results");
+        assert!(f.ui.title.subtitle().contains("2 sessions"));
+        let captions = main_row_captions(f);
+        assert!(captions.iter().all(|c| c.contains(" · ")), "{captions:?}");
+
+        // Act & Assert: clearing the query restores the project rows.
+        set_query(f, "");
+        let kinds = f.ui.state.borrow().sidebar_kinds.clone();
+        assert!(kinds.iter().all(|k| matches!(k, RowKind::Project(_))));
+        assert_eq!(kinds.len(), 2);
+    }
+
+    #[test]
+    fn esc_action_activates_back() {
+        with_gtk(|| with_fixture(esc_action_activates_back_inner));
+    }
+
+    fn esc_action_activates_back_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+        select_session(f, f.rich);
+        assert_eq!(f.ui.state.borrow().view, View::Reader);
+
+        // Act: the Esc-bound action, mirroring the F9 test's pattern.
+        let actions = gio::ActionGroup::from(f.shell.window.clone());
+        actions.activate_action("back", None);
+        pump();
+        if f.ui.state.borrow().view == View::Reader {
+            // Activation can be queued without a main loop; apply the
+            // handler's effect directly.
+            f.ui.go_back();
+        }
+
+        // Assert: back in the originating sessions view.
+        assert!(matches!(f.ui.state.borrow().view, View::Sessions { .. }));
+        // And back again reaches Projects, where the action is a no-op.
+        actions.activate_action("back", None);
+        pump();
+        if f.ui.state.borrow().view != View::Projects {
+            f.ui.go_back();
+        }
+        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        f.ui.go_back();
+        assert_eq!(f.ui.state.borrow().view, View::Projects);
+    }
+
+    #[test]
+    fn chips_and_session_menu_follow_the_reader_view() {
+        with_gtk(|| with_fixture(chips_and_session_menu_follow_the_reader_view_inner));
+    }
+
+    fn chips_and_session_menu_follow_the_reader_view_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+        f.ui.show_projects();
+
+        // Assert: outside the reader, chips hidden and menu disabled.
+        assert!(!f.ui.chips.is_visible());
+        assert!(!f.ui.session_menu.is_sensitive());
+
+        // Act: drill into a project — still not the reader.
+        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        f.ui.show_project_sessions(&rich_cwd);
+        assert!(!f.ui.chips.is_visible());
+        assert!(!f.ui.session_menu.is_sensitive());
+
+        // Act: open the session — chips and menu come alive.
+        select_session(f, f.rich);
+        assert!(f.ui.chips.is_visible());
+        assert!(f.ui.session_menu.is_sensitive());
+
+        // Act & Assert: leaving the reader hides them again.
+        f.ui.go_back();
+        assert!(!f.ui.chips.is_visible());
+        assert!(!f.ui.session_menu.is_sensitive());
+    }
+
+    #[test]
+    fn deleting_a_projects_last_session_falls_back_to_projects() {
+        with_gtk(|| with_fixture(deleting_a_projects_last_session_falls_back_to_projects_inner));
+    }
+
+    fn deleting_a_projects_last_session_falls_back_to_projects_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+        // Arrange: reading /elsewhere's only session.
+        select_session(f, f.plain);
+
+        // Act: delete it.
+        f.ui.confirm_delete();
+        let dialog = alert_dialog(f, "the confirm dialog");
+        dialog.emit_by_name::<()>("response", &[&"delete"]);
+        pump();
+
+        // Assert: the project vanished with its last session; Projects.
+        assert_eq!(f.ui.state.borrow().view, View::Projects);
+        let kinds = f.ui.state.borrow().sidebar_kinds.clone();
+        assert_eq!(kinds.len(), 1);
+        assert!(matches!(kinds[0], RowKind::Project(_)));
+    }
+
+    #[test]
+    fn startup_restores_the_last_project_when_it_still_exists() {
+        with_gtk(|| {
+            adw::init().expect("libadwaita init");
+            // Arrange: an isolated store and config dir remembering a
+            // project that exists in the store.
+            let _guard = env_guard();
+            let dir = TempDir::new();
+            dir.write(
+                "agent/sessions/proj/s.jsonl",
+                &format!(
+                    "{}{}",
+                    header("2025-01-01T00:00:00Z", "/somewhere"),
+                    msg("user", "store session")
+                ),
+            );
+            let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path().join("agent"));
+            let _config = EnvVar::set("XDG_CONFIG_HOME", dir.path().join("config"));
+            prefs::save_nav(&prefs::Nav {
+                last_project: Some("/somewhere".into()),
+            });
+            let app = adw::Application::builder()
+                .application_id("io.github.matagus.HarnessSessionViewer.nav-restore-tests")
+                .build();
+            app.register(None::<&gio::Cancellable>)
+                .expect("register app");
+            app.emit_by_name::<()>("startup", &[]);
+
+            // Act
+            present(&app);
+            pump();
+
+            // Assert: the remembered project's sessions view opened.
+            let window = app.active_window().expect("a window");
+            let stack = find_stack(&window.clone().upcast()).expect("the content stack");
+            assert_eq!(stack.visible_child_name().as_deref(), Some("sessions"));
+            window.close();
+
+            // Arrange: remember a project that no longer exists.
+            prefs::save_nav(&prefs::Nav {
+                last_project: Some("/gone".into()),
+            });
+
+            // Act
+            present(&app);
+            pump();
+
+            // Assert: falls back to the Projects view (empty hint).
+            let window = app.active_window().expect("a window");
+            let stack = find_stack(&window.clone().upcast()).expect("the content stack");
+            assert_eq!(stack.visible_child_name().as_deref(), Some("empty"));
+            window.close();
+        });
+    }
+
+    /// The content stack inside a window's widget tree.
+    fn find_stack(root: &gtk::Widget) -> Option<gtk::Stack> {
+        descendants(root)
+            .into_iter()
+            .find_map(|w| w.downcast::<gtk::Stack>().ok())
     }
 
     #[test]

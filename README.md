@@ -15,7 +15,11 @@ harnesses are coming.
 
 - **Search** across all sessions — matches both your prompts and the model's
   replies.
-- **Filter by project** with a dropdown; filter choices are remembered between
+- **Drill-down navigation**: the sidebar lists your projects (session
+  count + last activity, newest first); clicking one opens its sessions in
+  the main pane, and clicking a session opens the transcript. A back button
+  (or Esc) walks back out. Searching shows an **All results (N)** row that
+  opens cross-project matches; the last open project is remembered between
   runs.
 - **Transcript view**: the full conversation — prompts, replies, thinking
   and tool runs.

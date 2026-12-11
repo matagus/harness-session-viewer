@@ -525,12 +525,6 @@ pub fn delete(session: &Session) -> std::io::Result<()> {
     fs::remove_file(&session.path)
 }
 
-/// Distinct project directories, sorted. Kept until the drill-down
-/// navigation removes its last caller.
-pub fn projects(sessions: &[Session]) -> Vec<String> {
-    crate::distinct_sorted(sessions.iter().map(|s| s.cwd.clone()))
-}
-
 /// One project's roll-up for the projects view: where it lives, how many
 /// sessions it holds, and when its newest session started.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1139,25 +1133,6 @@ mod tests {
         let stamps: Vec<&str> = found.iter().map(|s| s.timestamp.as_str()).collect();
         assert_eq!(stamps, ["2026-02-01", "2026-01-01"]);
         assert!(missing_root.is_empty());
-    }
-
-    #[test]
-    fn projects_are_distinct_and_sorted() {
-        // Arrange
-        let dir = TempDir::new();
-        let sessions: Vec<Session> = ["/z", "/a", "/z", "/m"]
-            .iter()
-            .enumerate()
-            .map(|(i, cwd)| load_lines(&dir, &format!("s{i}.jsonl"), &session("t", cwd)))
-            .collect();
-
-        // Act
-        let listed = projects(&sessions);
-        let none = projects(&[]);
-
-        // Assert
-        assert_eq!(listed, ["/a", "/m", "/z"]);
-        assert!(none.is_empty());
     }
 
     #[test]
