@@ -560,15 +560,7 @@ impl Ui {
 
     /// Refills the per-tool checkboxes when the session's tool set changes.
     fn rebuild_tool_checks(&self, names: &[String], filters: &Filters) -> bool {
-        let mut current: Vec<String> = Vec::new();
-        let mut child = self.tool_checks.first_child();
-        while let Some(c) = child {
-            if let Ok(check) = c.clone().downcast::<gtk::CheckButton>() {
-                current.push(check.label().map(String::from).unwrap_or_default());
-            }
-            child = c.next_sibling();
-        }
-        if current == names {
+        if check_labels(&self.tool_checks) == names {
             return false;
         }
         while let Some(child) = self.tool_checks.first_child() {
@@ -650,66 +642,79 @@ impl Ui {
     fn render_transcript(&self, session: &sessions::Session, filters: &Filters) {
         self.clear_jumps();
         let items = transcript::items(session.events());
-        if self.rebuild_tool_checks(&transcript::tool_names(&items), filters)
-            && let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade())
-        {
-            connect_tool_checks(&ui);
-        }
+        self.sync_tool_checks(&items, filters);
         let mut shown_any = false;
         for item in &items {
-            let mut jump_target: Option<(String, gtk::Widget)> = None;
-            let widget = match item {
-                Item::Prompt { text, images } if filters.prompts => {
-                    let w = prompt_widget(text, *images);
-                    jump_target = Some((sessions::squeeze_line(text), w.clone()));
-                    w
-                }
-                Item::Thinking { text } if filters.thinking => thinking_widget(text),
-                // Final answers always show; the Narration chip controls
-                // only the progress prose between tool calls.
-                Item::Text { text, final_answer } if *final_answer || filters.narration => {
-                    let block = gtk::Box::new(gtk::Orientation::Vertical, 10);
-                    markdown_view::render_into(&block, text);
-                    block.upcast()
-                }
-                // With Tools off the whole run disappears; otherwise hidden
-                // tools still leave their fold, and errors stay pinned.
-                Item::Run(run) if filters.tools => {
-                    let shown = transcript::Run {
-                        calls: run
-                            .calls
-                            .iter()
-                            .filter(|c| !filters.hidden_tools.contains(&c.call.name))
-                            .cloned()
-                            .collect(),
-                    };
-                    if shown.calls.is_empty() || (filters.errors_only && shown.failures() == 0) {
-                        continue;
-                    }
-                    run_widget(&shown)
-                }
-                _ => continue,
-            };
+            if !transcript::shows(item, filters) {
+                continue;
+            }
             // A hairline between visible transcript parts only; filtered-out
             // items must not leave stray rules behind.
             if shown_any {
                 self.reader.append(&item_rule());
             }
-            self.reader.append(&widget);
-            if let Some((label, target)) = jump_target {
-                self.add_jump(&label, &target);
-            }
+            self.append_item(item, filters);
             shown_any = true;
         }
         if !shown_any {
-            self.reader.append(
-                &gtk::Label::builder()
-                    .label("This session has no conversation yet.")
-                    .css_classes(["dim-label"])
-                    .build(),
-            );
+            self.append_empty_notice();
         }
     }
+
+    /// Refills the per-tool checkboxes and rewires them when the session's
+    /// tool set changed.
+    fn sync_tool_checks(&self, items: &[Item], filters: &Filters) {
+        if self.rebuild_tool_checks(&transcript::tool_names(items), filters)
+            && let Some(ui) = self.weak_self.borrow().as_ref().and_then(|w| w.upgrade())
+        {
+            connect_tool_checks(&ui);
+        }
+    }
+
+    /// The placeholder shown when every item is filtered out or the
+    /// session has no conversation yet.
+    fn append_empty_notice(&self) {
+        self.reader.append(
+            &gtk::Label::builder()
+                .label("This session has no conversation yet.")
+                .css_classes(["dim-label"])
+                .build(),
+        );
+    }
+
+    /// Appends one visible item's widget; prompts also join the jump list.
+    fn append_item(&self, item: &Item, filters: &Filters) {
+        let widget = match item {
+            Item::Prompt { text, images } => {
+                let w = prompt_widget(text, *images);
+                self.add_jump(&sessions::squeeze_line(text), &w);
+                w
+            }
+            Item::Thinking { text } => thinking_widget(text),
+            Item::Text { text, .. } => {
+                let block = gtk::Box::new(gtk::Orientation::Vertical, 10);
+                markdown_view::render_into(&block, text);
+                block.upcast()
+            }
+            // `shows` already checked the filters; the visible run drops
+            // hidden tools but keeps failed calls pinned.
+            Item::Run(run) => run_widget(&run.visible(filters).expect("checked by shows")),
+        };
+        self.reader.append(&widget);
+    }
+}
+
+/// The labels of the checkboxes under `container`, in display order.
+fn check_labels(container: &gtk::Box) -> Vec<String> {
+    let mut labels = Vec::new();
+    let mut child = container.first_child();
+    while let Some(c) = child {
+        if let Ok(check) = c.clone().downcast::<gtk::CheckButton>() {
+            labels.push(check.label().map(String::from).unwrap_or_default());
+        }
+        child = c.next_sibling();
+    }
+    labels
 }
 
 /// The hairline drawn between two transcript items.
@@ -729,15 +734,10 @@ fn prompt_widget(text: &str, images: usize) -> gtk::Widget {
         .css_classes(["prompt-heading"])
         .margin_top(10)
         .build();
-    let mut label = format!("You · {}", sessions::squeeze_line(text));
-    if images > 0 {
-        label.push_str(&format!(
-            " · {images} image{}",
-            if images == 1 { "" } else { "s" }
-        ));
-    }
     let heading = gtk::Label::builder()
-        .label(markdown_view::autolink(&label))
+        .label(markdown_view::autolink(&transcript::prompt_label(
+            text, images,
+        )))
         .use_markup(true)
         .xalign(0.0)
         .wrap(true)
@@ -797,15 +797,8 @@ fn run_widget(run: &transcript::Run) -> gtk::Widget {
 /// One call inside an expanded run: name and key argument on the label,
 /// arguments and output in the body.
 fn call_widget(call: &transcript::Call) -> gtk::Widget {
-    let mut label = format!("⚙ {}", call.call.name);
-    if !call.call.key_arg.is_empty() {
-        label.push_str(&format!(" · {}", call.call.key_arg));
-    }
-    if let Some(ms) = call.duration_ms {
-        label.push_str(&format!(" · {}", transcript::human_ms(ms)));
-    }
     let expander = gtk::Expander::builder()
-        .label(label)
+        .label(transcript::call_label(call))
         .css_classes(["call-fold"])
         .build();
     let body = gtk::Box::builder()
