@@ -1,0 +1,62 @@
+# Local gates mirroring .github/workflows (ci.yml lint + msrv, audit.yml).
+# Tests, CRAP scores and release builds stay CI-only.
+# Install once per clone:  pre-commit install --install-hooks
+# Run everything manually: pre-commit run --all-files
+# Update pinned revs:      pre-commit autoupdate
+minimum_pre_commit_version: "4.0.0"
+
+repos:
+  # Generic hygiene (whitespace, merge markers, big files, YAML/TOML syntax).
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+
+  # ci.yml "lint": cargo fmt --all --check and
+  # cargo clippy --workspace --all-targets --locked -- -D warnings
+  - repo: https://github.com/doublify/pre-commit-rust
+    rev: v1.0
+    hooks:
+      - id: fmt
+        args: [--all, --check, --]
+      - id: clippy
+        args: [--workspace, --all-targets, --locked, --, -D, warnings]
+
+  # ci.yml "msrv": cargo check --workspace --all-targets --locked on Rust 1.92.
+  # Needs the toolchain once: rustup toolchain install 1.92 --profile minimal
+  - repo: local
+    hooks:
+      - id: msrv-check
+        name: MSRV check (Rust 1.92)
+        # `cargo +1.92` needs rustup's proxy; call the toolchain binary directly
+        # so a Homebrew cargo first on PATH still works.
+        entry: bash -c 'exec "$(rustup which --toolchain 1.92 cargo)" check --workspace --all-targets --locked'
+        language: system
+        types: [rust]
+        pass_filenames: false
+
+      # audit.yml "audit": rustsec/audit-check runs cargo audit on Cargo.lock.
+      # Keep in sync with CI: cargo install cargo-audit --locked
+      # GIT_DIR/GIT_INDEX_FILE are unset because cargo-audit manages the
+      # advisory-db git repo and would otherwise clobber this repo's index
+      # with the database's index when run from a git hook.
+      - id: cargo-audit
+        name: cargo audit (RustSec advisories)
+        entry: bash -c 'unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE; exec cargo audit'
+        language: system
+        files: ^(Cargo\.(toml|lock)|deny\.toml)$
+        pass_filenames: false
+
+  # audit.yml "policy": cargo deny check licenses bans sources (deny.toml).
+  # This hook builds its own pinned cargo-deny via pre-commit's Rust support.
+  - repo: https://github.com/EmbarkStudios/cargo-deny
+    rev: 0.22.3
+    hooks:
+      - id: cargo-deny
+        name: cargo deny (licenses, bans, sources)
+        args: [--locked, --all-features, check, licenses, bans, sources]

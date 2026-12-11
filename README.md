@@ -51,3 +51,18 @@ Structure follows [morlaco](https://github.com/jeronimoalbi/morlaco):
 `shell.rs` owns the single window, `window.rs` builds the sidebar and reader,
 and the rest (`sessions`, `transcript`, `markdown_view`, `prefs`, `paths`)
 holds the non-UI logic.
+
+## Pre-commit hooks
+
+Local gates mirror CI (fmt, clippy, MSRV 1.92 check, `cargo audit`,
+`cargo deny`); tests and CRAP scores stay CI-only. One-time setup:
+
+```sh
+pip install pre-commit          # or: brew install pre-commit
+rustup toolchain install 1.92 --profile minimal
+cargo install cargo-audit --locked
+pre-commit install --install-hooks
+```
+
+Run all hooks manually with `pre-commit run --all-files`; refresh pinned
+versions with `pre-commit autoupdate`.
