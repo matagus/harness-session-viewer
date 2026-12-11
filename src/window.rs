@@ -497,35 +497,56 @@ impl Ui {
     fn refresh_list(&self) {
         let query = self.search.text().to_string();
         let searching = !query.trim().is_empty();
-        let mut state = self.state.borrow_mut();
-        state.shown = state
-            .all
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.matches(&query))
-            .map(|(i, _)| i)
-            .collect();
-        state.sidebar_kinds.clear();
+        // Compute the new rows without holding the state borrow: removing
+        // rows emits row-selected synchronously, and its handler reads
+        // the state too.
+        let (shown, kinds) = {
+            let state = self.state.borrow();
+            let shown: Vec<usize> = state
+                .all
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.matches(&query))
+                .map(|(i, _)| i)
+                .collect();
+            let mut kinds = Vec::new();
+            if searching {
+                kinds.push(RowKind::AllResults);
+                kinds.extend(shown.iter().map(|&i| RowKind::Session(i)));
+            } else {
+                kinds.extend(
+                    sessions::project_summaries(&state.all)
+                        .into_iter()
+                        .map(|s| RowKind::Project(s.cwd)),
+                );
+            }
+            (shown, kinds)
+        };
+        // Suppress the row-selected dispatch while the list is rebuilt:
+        // removals and appends fire selection notifications that must not
+        // navigate (or re-borrow the state mid-rebuild).
+        self.state.borrow_mut().syncing_selection = true;
         while let Some(row) = self.list.row_at_index(0) {
             self.list.remove(&row);
         }
         if searching {
-            state.sidebar_kinds.push(RowKind::AllResults);
-            self.list.append(&all_results_row(state.shown.len()));
-            let shown = state.shown.clone();
-            for i in shown {
-                state.sidebar_kinds.push(RowKind::Session(i));
+            self.list.append(&all_results_row(shown.len()));
+            let state = self.state.borrow();
+            for &i in &shown {
                 self.list.append(&session_row(&state.all[i], true));
             }
         } else {
+            let state = self.state.borrow();
             for summary in sessions::project_summaries(&state.all) {
-                state
-                    .sidebar_kinds
-                    .push(RowKind::Project(summary.cwd.clone()));
                 self.list.append(&project_row(&summary));
             }
         }
-        drop(state);
+        {
+            let mut state = self.state.borrow_mut();
+            state.shown = shown;
+            state.sidebar_kinds = kinds;
+            state.syncing_selection = false;
+        }
         self.refresh_main_list();
         self.sync_sidebar_selection();
     }
@@ -2247,6 +2268,40 @@ mod ui_tests {
         let mut state = f.ui.state.borrow_mut();
         state.all.pop();
         state.current = None;
+    }
+
+    #[test]
+    fn typing_in_search_with_a_selected_row_does_not_reborrow_state() {
+        with_gtk(|| {
+            with_fixture(typing_in_search_with_a_selected_row_does_not_reborrow_state_inner)
+        });
+    }
+
+    fn typing_in_search_with_a_selected_row_does_not_reborrow_state_inner(f: &Fixture) {
+        reset_filters(f);
+        set_query(f, "");
+        // Arrange: a project row is selected (as after drilling down and
+        // back, or via startup restore).
+        let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
+        f.ui.show_project_sessions(&rich_cwd);
+        assert!(f.ui.list.selected_row().is_some());
+
+        // Act: type into the search box. Removing the selected row emits
+        // row-selected synchronously; the rebuild must not hold the state
+        // borrow across it (the regression crashed with "RefCell already
+        // mutably borrowed").
+        set_query(f, "h");
+        set_query(f, "he");
+        set_query(f, "hello");
+
+        // Assert: the sidebar rebuilt to matches without navigating.
+        assert_eq!(f.ui.state.borrow().shown, vec![f.plain]);
+        assert_eq!(f.ui.state.borrow().sidebar_kinds[0], RowKind::AllResults);
+        assert!(!f.ui.state.borrow().syncing_selection);
+
+        // Act & Assert: clearing restores projects, still no crash.
+        set_query(f, "");
+        assert_eq!(f.ui.state.borrow().sidebar_kinds.len(), 2);
     }
 
     #[test]
