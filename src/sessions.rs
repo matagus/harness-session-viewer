@@ -428,10 +428,16 @@ mod tests {
         load_lines(&dir, "sample.jsonl", SAMPLE)
     }
 
-    /// Writes a session file made of `lines` and loads it.
+    /// Writes a session file made of `lines` and loads it. The temp dir
+    /// only needs to live until `load` has read the file.
     fn load_lines(dir: &TempDir, name: &str, lines: &str) -> Session {
         let path = dir.write(name, lines);
         load(&path).unwrap()
+    }
+
+    /// A one-prompt session body: header plus a "hi" user message.
+    fn session(ts: &str, cwd: &str) -> String {
+        format!("{}{}", header(ts, cwd), msg("user", "hi"))
     }
 
     /// Short label per event kind, for order assertions.
@@ -668,9 +674,8 @@ mod tests {
             &dir,
             "odd.jsonl",
             &format!(
-                "{}{}{}{}{}",
-                header("t", "/tmp"),
-                msg("user", "hi"),
+                "{}{}{}{}",
+                session("t", "/tmp"),
                 // Unknown block kind inside an assistant message.
                 "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"mystery\"},{\"type\":\"text\",\"text\":\"ok\"}]}}\n",
                 // Unknown role contributes nothing.
@@ -774,10 +779,9 @@ mod tests {
     fn scan_sorts_newest_first_and_skips_junk() {
         // Arrange
         let dir = TempDir::new();
-        let session = |ts: &str| format!("{}{}", header(ts, "/tmp/proj"), msg("user", "hi"));
-        dir.write("proj-a/old.jsonl", &session("2026-01-01"));
-        dir.write("proj-b/new.jsonl", &session("2026-02-01"));
-        dir.write("proj-b/notes.txt", &session("2026-03-01")); // wrong extension
+        dir.write("proj-a/old.jsonl", &session("2026-01-01", "/tmp/proj"));
+        dir.write("proj-b/new.jsonl", &session("2026-02-01", "/tmp/proj"));
+        dir.write("proj-b/notes.txt", &session("2026-03-01", "/tmp/proj")); // wrong extension
         dir.write("proj-b/broken.jsonl", "not json\n");
         dir.write("loose-file", "ignored"); // not a directory
 
@@ -797,11 +801,7 @@ mod tests {
         let dir = TempDir::new();
         let mut sessions = Vec::new();
         for (i, cwd) in ["/z", "/a", "/z", "/m"].iter().enumerate() {
-            sessions.push(load_lines(
-                &dir,
-                &format!("s{i}.jsonl"),
-                &format!("{}{}", header("t", cwd), msg("user", "hi")),
-            ));
+            sessions.push(load_lines(&dir, &format!("s{i}.jsonl"), &session("t", cwd)));
         }
 
         // Act
@@ -817,11 +817,7 @@ mod tests {
     fn delete_removes_the_file_and_reports_missing_ones() {
         // Arrange
         let dir = TempDir::new();
-        let s = load_lines(
-            &dir,
-            "s.jsonl",
-            &format!("{}{}", header("t", "/tmp"), msg("user", "hi")),
-        );
+        let s = load_lines(&dir, "s.jsonl", &session("t", "/tmp"));
 
         // Act
         let first = delete(&s);

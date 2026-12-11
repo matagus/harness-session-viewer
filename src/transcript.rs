@@ -204,13 +204,16 @@ mod tests {
         }
     }
 
-    /// Groups events that form a single run and returns it.
+    /// Groups events that form a single run and returns it by value.
     fn one_run(events: &[Event]) -> Run {
         let grouped = items(events);
-        let [Item::Run(run)] = grouped.as_slice() else {
-            panic!("expected exactly one run, got {grouped:?}")
-        };
-        run.clone()
+        if grouped.len() != 1 {
+            panic!("expected exactly one run, got {grouped:?}");
+        }
+        match grouped.into_iter().next() {
+            Some(Item::Run(run)) => run,
+            other => panic!("expected a run, got {other:?}"),
+        }
     }
 
     #[test]
