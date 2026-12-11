@@ -152,13 +152,18 @@ fn paragraph(markup: &str) -> gtk::Label {
 pub fn connect_links(label: &gtk::Label) {
     label.connect_activate_link(|label, uri| {
         let window = label.root().and_downcast::<gtk::Window>();
-        if is_web_url(uri) {
-            gtk::UriLauncher::new(uri).launch(window.as_ref(), None::<&gio::Cancellable>, |_| {});
-        } else if let Some(path) = uri.strip_prefix(FILE_SCHEME) {
-            reveal_in_file_manager(Path::new(path), window.as_ref());
-        }
+        open_uri(uri, window.as_ref());
         glib::Propagation::Stop
     });
+}
+
+/// Dispatches one activated link to the browser or the file manager.
+fn open_uri(uri: &str, window: Option<&gtk::Window>) {
+    if is_web_url(uri) {
+        gtk::UriLauncher::new(uri).launch(window, None::<&gio::Cancellable>, |_| {});
+    } else if let Some(path) = uri.strip_prefix(FILE_SCHEME) {
+        reveal_in_file_manager(Path::new(path), window);
+    }
 }
 
 /// Internal scheme for existing local files; never appears in text.
@@ -187,11 +192,19 @@ fn reveal_in_file_manager(path: &Path, _window: Option<&gtk::Window>) {
 /// `open -R` reveals a file in Finder; directories open directly.
 #[cfg(target_os = "macos")]
 fn reveal_native_macos(path: &Path) {
+    let _ = reveal_command(path).spawn();
+}
+
+/// The native reveal command: `open -R` selects a file in Finder;
+/// directories open directly.
+#[cfg(target_os = "macos")]
+fn reveal_command(path: &Path) -> std::process::Command {
     let mut cmd = std::process::Command::new("open");
     if !path.is_dir() {
         cmd.arg("-R");
     }
-    let _ = cmd.arg(path).spawn();
+    cmd.arg(path);
+    cmd
 }
 
 /// Whether `url` is a plain web URL we are willing to open.
@@ -678,5 +691,248 @@ mod tests {
 
         // Assert
         assert_eq!(markup, "click <a href=\"https://x.y\">ok</a>");
+    }
+}
+
+/// Widget-level tests: need GTK, so they run on Linux CI (under Xvfb)
+/// and skip on macOS worker threads or headless runners without a display.
+#[cfg(test)]
+mod widget_tests {
+    use super::*;
+    use crate::test_util::{TempDir, with_gtk};
+
+    /// Every label under `widget`, depth-first in child order.
+    fn labels(widget: &gtk::Widget) -> Vec<gtk::Label> {
+        let mut out = Vec::new();
+        if let Ok(label) = widget.clone().downcast::<gtk::Label>() {
+            out.push(label);
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            out.extend(labels(&c));
+            child = c.next_sibling();
+        }
+        out
+    }
+
+    /// Renders `source` into a fresh box and returns it.
+    fn rendered(source: &str) -> gtk::Box {
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        render_into(&container, source);
+        container
+    }
+
+    /// The n-th child of a box as a widget.
+    fn child_at(container: &gtk::Box, index: i32) -> gtk::Widget {
+        let mut child = container.first_child().expect("a child");
+        for _ in 0..index {
+            child = child.next_sibling().expect("another child");
+        }
+        child
+    }
+
+    /// One of every block kind we render, plus raw HTML we ignore.
+    const EVERY_BLOCK: &str = concat!(
+        "# Title\n\n",
+        "plain **bold** text\n\n",
+        "> quoted prose\n\n",
+        "- first\n- second\n\n",
+        "3. three\n4. four\n\n",
+        "| h1 | h2 |\n| -- | -- |\n| a | b |\n\n",
+        "```rust\nfn main() {}\n```\n\n",
+        "---\n\n",
+        "<div>raw html</div>\n",
+    );
+
+    #[test]
+    fn render_into_builds_native_widgets_for_every_block_kind() {
+        with_gtk(move || {
+            // Act: one of every block we render, plus HTML we ignore.
+            let container = rendered(EVERY_BLOCK);
+            let kids: Vec<gtk::Widget> = {
+                let mut out = Vec::new();
+                let mut c = container.first_child();
+                while let Some(w) = c {
+                    out.push(w.clone());
+                    c = w.next_sibling();
+                }
+                out
+            };
+            let all = labels(&container.clone().upcast());
+            let texts: Vec<String> = all.iter().map(|l| l.label().to_string()).collect();
+            // One report for any failing check; written straight to fd 2
+            // so it survives CI log capture.
+            let dump = format!(
+                "kids: {:?}\nlabels: {texts:?}\n",
+                kids.iter()
+                    .map(|w| w.type_().name().to_string())
+                    .collect::<Vec<_>>()
+            );
+            let check = |ok: bool, what: &str| {
+                if !ok {
+                    use std::io::Write;
+                    let _ = std::fs::File::options()
+                        .write(true)
+                        .open("/dev/stderr")
+                        .and_then(|mut f| {
+                            f.write_all(format!("FAILED CHECK: {what}\n{dump}").as_bytes())
+                        });
+                    panic!("failed check: {what}\n{dump}");
+                }
+            };
+
+            // Assert by role, not position: markdown parser versions may
+            // split raw HTML differently, so find each widget by kind.
+            check(
+                all.iter()
+                    .any(|l| l.label() == "Title" && l.has_css_class("title-1")),
+                "title heading",
+            );
+            check(
+                texts.iter().any(|t| t == "plain <b>bold</b> text"),
+                "paragraph markup",
+            );
+            check(
+                kids.iter().any(|w| w.has_css_class("md-quote")),
+                "blockquote box",
+            );
+            check(
+                kids.iter().filter(|w| w.has_css_class("md-list")).count() == 2,
+                "two lists",
+            );
+            check(
+                texts.iter().any(|t| t == "3.") && texts.iter().any(|t| t == "4."),
+                "ordered markers",
+            );
+            let table = kids
+                .iter()
+                .find_map(|w| w.clone().downcast::<gtk::Grid>().ok());
+            check(table.is_some(), "table grid");
+            let table = table.unwrap();
+            check(table.has_css_class("md-table"), "table css class");
+            let cells = labels(&table.upcast());
+            check(
+                !cells.is_empty() && cells[0].has_css_class("heading"),
+                "header cell class",
+            );
+            check(
+                cells
+                    .iter()
+                    .any(|l| l.label() == "b" && !l.has_css_class("heading")),
+                "body cell class",
+            );
+            let code = kids
+                .iter()
+                .find_map(|w| w.clone().downcast::<gtk::ScrolledWindow>().ok());
+            check(code.is_some(), "code frame");
+            let code = code.unwrap();
+            check(code.has_css_class("md-code-frame"), "code frame css class");
+            // GTK versions differ in how a ScrolledWindow wraps its child
+            // (directly or through a viewport), so walk the whole subtree.
+            let code_labels = labels(&code.clone().upcast());
+            check(
+                code_labels.iter().any(|l| l.label() == "fn main() {}"),
+                &format!(
+                    "code label text; child {:?}, labels {:?}",
+                    code.child().map(|c| c.type_().name().to_string()),
+                    code_labels
+                        .iter()
+                        .map(|l| l.label().to_string())
+                        .collect::<Vec<_>>()
+                ),
+            );
+            check(
+                kids.iter().any(|w| w.is::<gtk::Separator>()),
+                "thematic break",
+            );
+            check(
+                !texts.iter().any(|t| t.contains("raw html")),
+                "raw html ignored",
+            );
+        });
+    }
+
+    #[test]
+    fn deep_headings_clamp_to_title_4_and_bullets_dot_the_list() {
+        with_gtk(move || {
+            // Arrange & Act
+            let container = rendered("###### deep\n\n* dot\n");
+
+            // Assert
+            let heading = child_at(&container, 0).downcast::<gtk::Label>().unwrap();
+            assert!(heading.has_css_class("title-4"));
+            let list_labels = labels(&child_at(&container, 1));
+            assert_eq!(list_labels[0].label(), "•");
+        });
+    }
+
+    #[test]
+    fn inline_fallbacks_cover_footnotes_html_and_definitions() {
+        with_gtk(move || {
+            // Arrange: a footnote reference keeps its label text; inline HTML
+            // and definition nodes have no visual form.
+            let source = "see [^note] and <b>raw</b> tail\n\n[^note]: the note\n";
+
+            // Act
+            let container = rendered(source);
+
+            // Assert: the paragraph renders, the definition adds no widget.
+            let paragraph = child_at(&container, 0).downcast::<gtk::Label>().unwrap();
+            // Footnote references and inline HTML have no visual form;
+            // the surrounding text survives.
+            assert_eq!(paragraph.label(), "see  and raw tail");
+            assert!(child_at(&container, 0).next_sibling().is_none());
+        });
+    }
+
+    #[test]
+    fn activated_links_stop_propagation_for_every_scheme() {
+        with_gtk(move || {
+            // Arrange: a label with the shared link handler.
+            let label = gtk::Label::new(None);
+            connect_links(&label);
+
+            // Act & Assert: unknown schemes are swallowed without launching.
+            let stopped = label.emit_by_name::<bool>("activate-link", &[&"javascript:alert(1)"]);
+            assert!(stopped);
+            // Web and file schemes take their launcher branches and still stop.
+            for uri in ["https://example.invalid/", "hsv-file:/nonexistent/hsv"] {
+                let stopped = label.emit_by_name::<bool>("activate-link", &[&uri]);
+                assert!(stopped, "{uri}");
+            }
+        });
+    }
+
+    #[test]
+    fn open_uri_reveals_files_and_directories() {
+        with_gtk(move || {
+            // Arrange
+            let dir = TempDir::new();
+            let file = dir.write("shown.txt", "hello");
+
+            // Act & Assert: both branches dispatch without panicking; the
+            // launch itself is asynchronous and best-effort.
+            open_uri(&format!("{FILE_SCHEME}{}", file.display()), None);
+            open_uri(&format!("{FILE_SCHEME}{}", dir.path().display()), None);
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_reveal_selects_files_but_opens_directories() {
+        // Arrange
+        let dir = TempDir::new();
+        let file = dir.write("shown.txt", "hello");
+
+        // Act
+        let file_cmd = reveal_command(&file);
+        let dir_cmd = reveal_command(dir.path());
+
+        // Assert
+        assert_eq!(file_cmd.get_program(), "open");
+        let args: Vec<_> = file_cmd.get_args().collect();
+        assert_eq!(args, [std::ffi::OsStr::new("-R"), file.as_os_str()]);
+        let args: Vec<_> = dir_cmd.get_args().collect();
+        assert_eq!(args, [dir.path().as_os_str()]);
     }
 }

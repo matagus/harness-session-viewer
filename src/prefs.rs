@@ -57,9 +57,8 @@ pub fn load() -> Filters {
 /// Saves the filters; failures are silent — preferences are best-effort.
 pub fn save(filters: &Filters) {
     let Some(dir) = dir() else { return };
-    let Ok(json) = serde_json::to_string_pretty(filters) else {
-        return;
-    };
+    // Serialising plain data cannot fail; the write below is best-effort.
+    let json = serde_json::to_string_pretty(filters).expect("filters serialise");
     let _ = fs::create_dir_all(&dir);
     let _ = fs::write(dir.join("prefs.json"), json);
 }

@@ -51,7 +51,7 @@ jobs:
       - name: Install GTK4 / libadwaita
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev xvfb
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -62,5 +62,13 @@ jobs:
       # A regression turns the check red and is commented on the pull request.
       # It only blocks merging if the check is marked as required in the branch
       # protection rules.
+      # Widget tests need a display for coverage; wrap every cargo
+      # invocation in Xvfb via CARGO (cargo-crap runs `cargo llvm-cov`,
+      # which honours it too).
+      - name: Point CARGO at an Xvfb wrapper
+        run: |
+          printf '#!/bin/sh\nexec xvfb-run -a cargo "$@"\n' > "$RUNNER_TEMP/cargo-xvfb"
+          chmod +x "$RUNNER_TEMP/cargo-xvfb"
+          echo "CARGO=$RUNNER_TEMP/cargo-xvfb" >> "$GITHUB_ENV"
       - name: cargo crap
         uses: minikin/cargo-crap@v1

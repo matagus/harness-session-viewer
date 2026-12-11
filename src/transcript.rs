@@ -263,13 +263,11 @@ mod tests {
     /// Groups events that form a single run and returns it by value.
     fn one_run(events: &[Event]) -> Run {
         let grouped = items(events);
-        if grouped.len() != 1 {
-            panic!("expected exactly one run, got {grouped:?}");
-        }
-        match grouped.into_iter().next() {
-            Some(Item::Run(run)) => run,
-            other => panic!("expected a run, got {other:?}"),
-        }
+        assert_eq!(grouped.len(), 1, "expected exactly one run: {grouped:?}");
+        let Some(Item::Run(run)) = grouped.into_iter().next() else {
+            unreachable!("a single item was checked to exist")
+        };
+        run
     }
 
     #[test]
@@ -481,11 +479,10 @@ mod tests {
         let items = items(&events);
 
         // Assert
-        let Item::Run(first) = &items[0] else {
-            panic!()
-        };
-        let Item::Run(second) = &items[2] else {
-            panic!()
+        let (Item::Run(first), Item::Text { .. }, Item::Run(second)) =
+            (&items[0], &items[1], &items[2])
+        else {
+            panic!("expected runs around the pause, got {items:?}")
         };
         assert_eq!(first.calls[0].output, "late");
         assert!(!first.calls[0].is_error);
