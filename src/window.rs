@@ -1501,7 +1501,8 @@ mod ui_tests {
         select_row(f, position as i32);
         f.ui.show_session(f.plain);
         assert!(expanders(f, "run-fold").is_empty());
-        assert!(f.ui.jump_targets.borrow().is_empty());
+        // The plain session still has its user prompt in the jump list.
+        assert_eq!(f.ui.jump_targets.borrow().len(), 1);
     }
 
     /// The rich session's default rendering: prompt heading with image
@@ -1931,9 +1932,14 @@ mod ui_tests {
             let app = adw::Application::builder()
                 .application_id("io.github.matagus.HarnessSessionViewer.present-tests")
                 .build();
+            app.register(None::<&gio::Cancellable>)
+                .expect("register app");
+            // Emit startup so GTK accepts new windows even without a main loop.
+            app.emit_by_name::<()>("startup", &[]);
 
             // Act
             present(&app);
+            pump();
 
             // Assert: a window exists and shows the scanned session.
             let window = app.active_window().expect("a window");
