@@ -402,6 +402,10 @@ mod tests {
         fn path(&self) -> &Path {
             self.0.path()
         }
+        /// Escaped href for the fixture file, as it appears in links.
+        fn foo_href(&self) -> String {
+            escape(&self.path().join("src/foo.rs").to_string_lossy())
+        }
     }
     impl Drop for SessionTree {
         fn drop(&mut self) {
@@ -494,10 +498,12 @@ mod tests {
     #[test]
     fn code_spans_that_are_exactly_one_existing_path_become_links() {
         let tree = SessionTree::new();
-        let href = escape(&tree.path().join("src/foo.rs").to_string_lossy());
-        let link = format!("<tt><a href=\"hsv-file:{href}\">{{}}</a></tt>");
+        let href = tree.foo_href();
         for code in ["src/foo.rs", "src/foo.rs:42", "src/foo.rs::main"] {
-            assert_eq!(para(&format!("`{code}`")), link.replace("{}", code));
+            assert_eq!(
+                para(&format!("`{code}`")),
+                format!("<tt><a href=\"hsv-file:{href}\">{code}</a></tt>")
+            );
         }
         // Missing paths and mixed content stay plain code.
         assert_eq!(code_span("src/missing.rs"), "src/missing.rs");
@@ -507,7 +513,7 @@ mod tests {
     #[test]
     fn autolink_links_existing_paths_and_keeps_missing_ones_plain() {
         let tree = SessionTree::new();
-        let href = escape(&tree.path().join("src/foo.rs").to_string_lossy());
+        let href = tree.foo_href();
         assert_eq!(
             autolink("fixed src/foo.rs:42 today"),
             format!("fixed <a href=\"hsv-file:{href}\">src/foo.rs:42</a> today")
@@ -526,7 +532,7 @@ mod tests {
     #[test]
     fn urls_and_paths_coexist_left_to_right() {
         let tree = SessionTree::new();
-        let href = escape(&tree.path().join("src/foo.rs").to_string_lossy());
+        let href = tree.foo_href();
         assert_eq!(
             autolink("see https://x.y/a and src/foo.rs done"),
             format!(

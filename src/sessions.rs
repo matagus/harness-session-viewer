@@ -429,16 +429,44 @@ mod tests {
         "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Second reply.\"}]}}\n",
     );
 
-    /// The sample session on disk; the temp tree cleans itself up.
-    fn sample_file() -> (TempDir, PathBuf) {
+    /// The sample session, loaded from a self-cleaning temp file.
+    fn sample() -> Session {
         let dir = TempDir::new();
-        let path = dir.write("sample.jsonl", SAMPLE);
-        (dir, path)
+        load_lines(&dir, "sample.jsonl", SAMPLE)
     }
 
-    fn sample() -> Session {
-        let (_dir, path) = sample_file();
+    /// Writes a session file made of `lines` and loads it.
+    fn load_lines(dir: &TempDir, name: &str, lines: &str) -> Session {
+        let path = dir.write(name, lines);
         load(&path).unwrap()
+    }
+
+    /// Short label per event kind, for order assertions.
+    fn kinds(s: &Session) -> Vec<&'static str> {
+        s.events()
+            .iter()
+            .map(|e| match e {
+                Event::Prompt { .. } => "prompt",
+                Event::Thinking { .. } => "thinking",
+                Event::Text { .. } => "text",
+                Event::Call(_) => "call",
+                Event::ToolResult { .. } => "result",
+            })
+            .collect()
+    }
+
+    /// The texts flagged as final answers, in order.
+    fn finals(s: &Session) -> Vec<&str> {
+        s.events()
+            .iter()
+            .filter_map(|e| match e {
+                Event::Text {
+                    text,
+                    final_answer: true,
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -462,18 +490,7 @@ mod tests {
             ),
         );
         let s = load(&path).unwrap();
-        let finals: Vec<&str> = s
-            .events()
-            .iter()
-            .filter_map(|e| match e {
-                Event::Text {
-                    text,
-                    final_answer: true,
-                } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(finals, ["final"]);
+        assert_eq!(finals(&s), ["final"]);
     }
 
     #[test]
@@ -489,19 +506,8 @@ mod tests {
     #[test]
     fn events_cover_prompts_thinking_calls_results_and_texts() {
         let s = sample();
-        let events = s.events();
-        let kinds: Vec<&str> = events
-            .iter()
-            .map(|e| match e {
-                Event::Prompt { .. } => "prompt",
-                Event::Thinking { .. } => "thinking",
-                Event::Text { .. } => "text",
-                Event::Call(_) => "call",
-                Event::ToolResult { .. } => "result",
-            })
-            .collect();
         assert_eq!(
-            kinds,
+            kinds(&s),
             [
                 "prompt", "thinking", "text", "call", "result", "text", "prompt", "text"
             ]
@@ -510,18 +516,7 @@ mod tests {
     #[test]
     fn events_mark_only_the_last_text_of_each_turn_as_final() {
         let s = sample();
-        let events = s.events();
-        let finals: Vec<&str> = events
-            .iter()
-            .filter_map(|e| match e {
-                Event::Text {
-                    text,
-                    final_answer: true,
-                } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(finals, ["Done **fixing**.", "Second reply."]);
+        assert_eq!(finals(&s), ["Done **fixing**.", "Second reply."]);
     }
     #[test]
     fn tool_calls_carry_a_key_argument_and_results_carry_errors() {
@@ -641,7 +636,8 @@ mod tests {
     #[test]
     fn unknown_roles_blocks_and_missing_content_are_skipped() {
         let dir = TempDir::new();
-        let path = dir.write(
+        let s = load_lines(
+            &dir,
             "odd.jsonl",
             &format!(
                 "{}{}{}{}{}",
@@ -655,24 +651,15 @@ mod tests {
                 "{\"type\":\"message\",\"message\":{\"role\":\"assistant\"}}\n",
             ),
         );
-        let s = load(&path).unwrap();
-        let kinds: Vec<&str> = s
-            .events()
-            .iter()
-            .map(|e| match e {
-                Event::Prompt { .. } => "prompt",
-                Event::Text { .. } => "text",
-                _ => "other",
-            })
-            .collect();
-        assert_eq!(kinds, ["prompt", "text"]);
+        assert_eq!(kinds(&s), ["prompt", "text"]);
         assert!(!s.matches("ignored"));
     }
 
     #[test]
     fn prompts_count_images_and_assistant_string_content_becomes_text() {
         let dir = TempDir::new();
-        let path = dir.write(
+        let s = load_lines(
+            &dir,
             "img.jsonl",
             &format!(
                 "{}{}{}{}",
@@ -682,7 +669,6 @@ mod tests {
                 msg("assistant", "   "), // whitespace-only text is dropped
             ),
         );
-        let s = load(&path).unwrap();
         let events = s.events();
         assert!(matches!(&events[0], Event::Prompt { text, images: 2 } if text == "look"));
         assert!(
@@ -747,11 +733,11 @@ mod tests {
         let dir = TempDir::new();
         let mut sessions = Vec::new();
         for (i, cwd) in ["/z", "/a", "/z", "/m"].iter().enumerate() {
-            let path = dir.write(
+            sessions.push(load_lines(
+                &dir,
                 &format!("s{i}.jsonl"),
                 &format!("{}{}", header("t", cwd), msg("user", "hi")),
-            );
-            sessions.push(load(&path).unwrap());
+            ));
         }
         assert_eq!(projects(&sessions), ["/a", "/m", "/z"]);
         assert!(projects(&[]).is_empty());
@@ -760,13 +746,13 @@ mod tests {
     #[test]
     fn delete_removes_the_file_and_reports_missing_ones() {
         let dir = TempDir::new();
-        let path = dir.write(
+        let s = load_lines(
+            &dir,
             "s.jsonl",
             &format!("{}{}", header("t", "/tmp"), msg("user", "hi")),
         );
-        let s = load(&path).unwrap();
         delete(&s).unwrap();
-        assert!(!path.exists());
+        assert!(!s.path.exists());
         assert!(delete(&s).is_err()); // already gone
     }
 }

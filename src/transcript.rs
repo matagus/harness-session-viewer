@@ -211,6 +211,15 @@ mod tests {
         }
     }
 
+    /// Groups events that form a single run and returns it.
+    fn one_run(events: &[Event]) -> Run {
+        let grouped = items(events);
+        let [Item::Run(run)] = grouped.as_slice() else {
+            panic!("expected exactly one run, got {grouped:?}")
+        };
+        run.clone()
+    }
+
     #[test]
     fn consecutive_calls_fold_into_one_run_until_prose_breaks_it() {
         let events = [
@@ -238,10 +247,7 @@ mod tests {
             result("b", "text", false, 900),
             result("a", "boom", true, 500),
         ];
-        let items = items(&events);
-        let Item::Run(run) = &items[0] else {
-            panic!("expected a run")
-        };
+        let run = one_run(&events);
         assert_eq!(run.calls[0].output, "boom");
         assert!(run.calls[0].is_error);
         assert_eq!(run.calls[0].duration_ms, Some(400));
@@ -256,10 +262,7 @@ mod tests {
             call("", "read", 0),
             result("", "first", false, 0),
         ];
-        let items = items(&events);
-        let Item::Run(run) = &items[0] else {
-            panic!("expected a run")
-        };
+        let run = one_run(&events);
         assert_eq!(run.calls[0].output, "first");
         assert!(run.calls[1].output.is_empty());
     }
@@ -267,11 +270,7 @@ mod tests {
     #[test]
     fn summaries_count_failures_and_skip_unknown_durations() {
         let events = [call("a", "bash", 0), result("a", "x", true, 0)];
-        let items = items(&events);
-        let Item::Run(run) = &items[0] else {
-            panic!("expected a run")
-        };
-        assert_eq!(run.summary(), "Ran 1 tool · 1 failed");
+        assert_eq!(one_run(&events).summary(), "Ran 1 tool · 1 failed");
     }
 
     #[test]
@@ -394,11 +393,10 @@ mod tests {
             (100, 0, None),      // result has no timestamp
             (500, 100, None),    // clock went backwards
         ] {
-            let items = items(&[
+            let run = one_run(&[
                 call("a", "bash", call_ts),
                 result("a", "x", false, result_ts),
             ]);
-            let Item::Run(run) = &items[0] else { panic!() };
             assert_eq!(run.calls[0].duration_ms, expected, "{call_ts}→{result_ts}");
         }
     }
@@ -406,21 +404,15 @@ mod tests {
     #[test]
     fn run_duration_sums_only_measured_calls() {
         // One measured, one unmeasured: total counts just the measured one.
-        let grouped = items(&[
+        let run = one_run(&[
             call("a", "bash", 10),
             call("b", "read", 0),
             result("a", "x", false, 40),
             result("b", "y", false, 90),
         ]);
-        let Item::Run(run) = &grouped[0] else {
-            panic!()
-        };
         assert_eq!(run.duration_ms(), Some(30));
         // No measurements at all: no duration in the summary.
-        let grouped = items(&[call("c", "bash", 0)]);
-        let Item::Run(run) = &grouped[0] else {
-            panic!()
-        };
+        let run = one_run(&[call("c", "bash", 0)]);
         assert_eq!(run.duration_ms(), None);
         assert_eq!(run.summary(), "Ran 1 tool");
         assert_eq!(run.failures(), 0);
