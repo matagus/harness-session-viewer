@@ -60,10 +60,17 @@ const CSS: &str = "
   background: alpha(currentColor, 0.09);
   min-height: 1px;
 }
-/* Pull the content header's start widgets (Back) closer to the paned
-   divider: libadwaita pads the header box by 7px on each side. */
+/* The content header: a fixed-width Back slot at the start, then the
+   title stretches to fill the rest, so the header uses its full width
+   and Back sits right by the paned divider. */
 .content-header > windowhandle > box {
   padding-left: 2px;
+}
+.back-button {
+  min-width: 100px;
+}
+.content-title {
+  margin-left: 6px;
 }
 ";
 
@@ -315,17 +322,23 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
     content_stack.add_named(&reader_scroll, Some("reader"));
 
     let title = adw::WindowTitle::new("Session Viewer", "");
+    // Left-aligned and expanding: with Back taking a fixed slot at the
+    // start, the title fills the remaining header width.
+    title.set_hexpand(true);
+    title.set_halign(gtk::Align::Fill);
+    title.add_css_class("content-title");
     let content_header = adw::HeaderBar::new();
     content_header.add_css_class("content-header");
     content_header.set_title_widget(Some(&title));
 
     // Back out of the sessions list or the reader; hidden in Projects.
-    // Flat so it sits flush against the header's start edge, right by
-    // the paned divider.
+    // A fixed 100px slot keeps it flush by the divider while the title
+    // takes the rest of the header.
     let back = gtk::Button::builder()
         .icon_name("go-previous-symbolic")
         .tooltip_text("Back to projects (Esc)")
-        .css_classes(["flat"])
+        .css_classes(["flat", "back-button"])
+        .halign(gtk::Align::Start)
         .visible(false)
         .build();
     content_header.pack_start(&back);
