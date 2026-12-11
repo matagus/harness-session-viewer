@@ -382,9 +382,11 @@ mod tests {
     /// Inline markup of the first paragraph of `source`.
     fn para(source: &str) -> String {
         let tree = markdown::to_mdast(source, &markdown::Options::gfm().parse).unwrap();
-        let Node::Root(root) = tree else { panic!() };
+        let Node::Root(root) = tree else {
+            panic!("expected a root node")
+        };
         let Node::Paragraph(p) = &root.children[0] else {
-            panic!()
+            panic!("expected a paragraph, got {:?}", root.children[0])
         };
         inline_children(&p.children)
     }

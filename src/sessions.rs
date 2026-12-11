@@ -154,6 +154,8 @@ fn key_argument(arguments: &serde_json::Value) -> String {
     let Some(map) = arguments.as_object() else {
         return String::new();
     };
+    // The fallback walks map.values() in key order: serde_json's default
+    // (preserve_order off) is a BTreeMap, so "first string" is deterministic.
     let value = PREFERRED
         .iter()
         .filter_map(|key| map.get(*key))
