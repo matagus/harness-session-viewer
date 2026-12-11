@@ -341,6 +341,27 @@ pub fn projects(sessions: &[Session]) -> Vec<String> {
     crate::distinct_sorted(sessions.iter().map(|s| s.cwd.clone()))
 }
 
+/// Shortens a project path for display: the home directory becomes `~`,
+/// so `/Users/me/code/app` reads as `~/code/app`. Only a whole leading
+/// path component counts — `/Users/melody` is not inside `/Users/me`.
+pub fn tilde_path(path: &str) -> String {
+    let Some(home) = std::env::var_os("HOME") else {
+        return path.to_string();
+    };
+    let home = home.to_string_lossy();
+    let home = home.trim_end_matches('/');
+    if home.is_empty() {
+        return path.to_string();
+    }
+    if path == home {
+        return "~".to_string();
+    }
+    match path.strip_prefix(home).filter(|rest| rest.starts_with('/')) {
+        Some(rest) => format!("~{rest}"),
+        None => path.to_string(),
+    }
+}
+
 /// True if a whitespace-delimited token looks like a pasted file path
 /// (`/abs/path`, `~/rel`, `./rel`, `../rel`), possibly shell-escaped.
 fn is_path_token(token: &str) -> bool {
@@ -411,7 +432,7 @@ pub fn squeeze_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{TempDir, header, msg};
+    use crate::test_util::{EnvVar, TempDir, env_guard, header, msg};
 
     const SAMPLE: &str = concat!(
         "{\"type\":\"session\",\"version\":3,\"id\":\"x\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/tmp/proj\"}\n",
@@ -813,6 +834,42 @@ mod tests {
         // Assert
         assert_eq!(listed, ["/a", "/m", "/z"]);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn tilde_path_replaces_the_home_prefix() {
+        // Arrange
+        let _guard = env_guard();
+        let _home = EnvVar::set("HOME", "/Users/me");
+
+        // Act & Assert
+        assert_eq!(
+            tilde_path("/Users/me/Projects/repos/rust/app"),
+            "~/Projects/repos/rust/app"
+        );
+        assert_eq!(tilde_path("/Users/me"), "~");
+        assert_eq!(tilde_path("/tmp/elsewhere"), "/tmp/elsewhere");
+    }
+
+    #[test]
+    fn tilde_path_only_matches_whole_components() {
+        // Arrange
+        let _guard = env_guard();
+        let _home = EnvVar::set("HOME", "/Users/me/"); // trailing slash tolerated
+
+        // Act & Assert: a sibling user is not inside home.
+        assert_eq!(tilde_path("/Users/melody/app"), "/Users/melody/app");
+        assert_eq!(tilde_path("/Users/me/app"), "~/app");
+    }
+
+    #[test]
+    fn tilde_path_without_home_is_a_noop() {
+        // Arrange
+        let _guard = env_guard();
+        let _home = EnvVar::unset("HOME");
+
+        // Act & Assert
+        assert_eq!(tilde_path("/Users/me/app"), "/Users/me/app");
     }
 
     #[test]
