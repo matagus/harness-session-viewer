@@ -62,19 +62,15 @@ const CSS: &str = "
 }
 /* The content header: a fixed-width Back slot at the start, then the
    title stretches to fill the rest, so the header uses its full width
-   and Back sits right by the paned divider. AdwHeaderBar wraps each
-   section in a `widget` node that defaults to center alignment and
-   natural size — force those wrappers to fill, or the sections float
-   in the middle of their share of the header. */
+   and Back sits right by the paned divider. */
 .content-header > windowhandle > box {
   padding-left: 2px;
 }
-.content-header > windowhandle > box > widget {
-  hexpand: true;
-  halign: fill;
-}
 .back-button {
   min-width: 100px;
+}
+.content-title {
+  margin-left: 6px;
 }
 ";
 
@@ -330,6 +326,7 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
     // start, the title fills the remaining header width.
     title.set_hexpand(true);
     title.set_halign(gtk::Align::Fill);
+    title.add_css_class("content-title");
     let content_header = adw::HeaderBar::new();
     content_header.add_css_class("content-header");
     content_header.set_title_widget(Some(&title));
