@@ -1207,15 +1207,7 @@ mod ui_tests {
         // A delete scenario may have removed the plain session; put it back.
         let plain_path = f.dir.path().join("other/plain.jsonl");
         if !plain_path.exists() {
-            std::fs::write(
-                &plain_path,
-                format!(
-                    "{}{}",
-                    header("2025-01-01T09:00:00Z", "/elsewhere"),
-                    msg("user", "hello world")
-                ),
-            )
-            .unwrap();
+            std::fs::write(&plain_path, plain_session()).unwrap();
         }
         let all = sessions::scan(f.dir.path());
         {
@@ -1225,18 +1217,10 @@ mod ui_tests {
             state.shown.clear();
         }
         // Indices may shift when the plain session is restored.
-        let rich =
-            f.ui.state
-                .borrow()
-                .all
-                .iter()
-                .position(|s| s.title == "fix the bug");
-        let plain =
-            f.ui.state
-                .borrow()
-                .all
-                .iter()
-                .position(|s| s.title == "hello world");
+        let state = f.ui.state.borrow();
+        let rich = state.all.iter().position(|s| s.title == "fix the bug");
+        let plain = state.all.iter().position(|s| s.title == "hello world");
+        drop(state);
         if let (Some(r), Some(p)) = (rich, plain) {
             // Fixture indices are immutable; verify they still match and
             // otherwise keep using the stored ones (scan order is stable:
@@ -1274,14 +1258,7 @@ mod ui_tests {
             output = serde_json::to_string(&long_output).unwrap(),
         );
         dir.write("proj/rich.jsonl", &rich_content);
-        dir.write(
-            "other/plain.jsonl",
-            &format!(
-                "{}{}",
-                header("2025-01-01T09:00:00Z", "/elsewhere"),
-                msg("user", "hello world")
-            ),
-        );
+        dir.write("other/plain.jsonl", &plain_session());
         let all = sessions::scan(dir.path());
         let rich = all.iter().position(|s| s.title == "fix the bug").unwrap();
         let plain = all.iter().position(|s| s.title == "hello world").unwrap();
@@ -1357,17 +1334,12 @@ mod ui_tests {
         // Set the state directly too: GTK may coalesce property notifications
         // when no main loop is running, so handlers alone are not enough.
         f.ui.state.borrow_mut().filters = Filters::default();
-        f.ui.state.borrow_mut().filters.hidden_tools.clear();
         for (button, active) in f.ui.chip_buttons.iter().zip([true, true, false, false]) {
             button.set_active(active);
         }
         f.ui.errors_only.set_active(false);
-        let mut child = f.ui.tool_checks.first_child();
-        while let Some(c) = child {
-            if let Ok(check) = c.clone().downcast::<gtk::CheckButton>() {
-                check.set_active(true);
-            }
-            child = c.next_sibling();
+        for check in tool_checks(f) {
+            check.set_active(true);
         }
     }
 
@@ -1381,6 +1353,68 @@ mod ui_tests {
     fn select_row(f: &Fixture, position: i32) {
         let row = f.ui.list.row_at_index(position).expect("a row");
         f.ui.list.select_row(Some(&row));
+    }
+
+    /// Picks a session in the sidebar and shows it. The row-selected
+    /// notification can be deferred without a main loop, so drive the
+    /// same path explicitly.
+    fn select_session(f: &Fixture, index: usize) {
+        let position =
+            f.ui.state
+                .borrow()
+                .shown
+                .iter()
+                .position(|&i| i == index)
+                .unwrap();
+        select_row(f, position as i32);
+        f.ui.show_session(index);
+    }
+
+    /// The visible alert dialog (confirm or error).
+    fn alert_dialog(f: &Fixture, what: &str) -> adw::AlertDialog {
+        f.shell
+            .window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+            .unwrap_or_else(|| panic!("{what}"))
+    }
+
+    /// Every per-tool checkbox in the tool filter box.
+    fn tool_checks(f: &Fixture) -> Vec<gtk::CheckButton> {
+        descendants(&f.ui.tool_checks.clone().upcast())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::CheckButton>().ok())
+            .collect()
+    }
+
+    /// Whether `bash` is currently in the hidden-tools filter.
+    fn bash_hidden(f: &Fixture) -> bool {
+        f.ui.state
+            .borrow()
+            .filters
+            .hidden_tools
+            .iter()
+            .any(|t| t == "bash")
+    }
+
+    /// (title, cwd) of every scanned session, for assertion messages.
+    fn session_titles(f: &Fixture) -> Vec<(String, String)> {
+        f.ui.state
+            .borrow()
+            .all
+            .iter()
+            .map(|s| (s.title.clone(), s.cwd.clone()))
+            .collect()
+    }
+
+    /// The plain session's file contents, shared by the fixture builder
+    /// and the store restore.
+    fn plain_session() -> String {
+        format!(
+            "{}{}",
+            header("2025-01-01T09:00:00Z", "/elsewhere"),
+            msg("user", "hello world")
+        )
     }
 
     #[test]
@@ -1398,12 +1432,7 @@ mod ui_tests {
             f.ui.state.borrow().shown.len(),
             2,
             "all={:?} query={:?} sel={}",
-            f.ui.state
-                .borrow()
-                .all
-                .iter()
-                .map(|s| (&s.title, &s.cwd))
-                .collect::<Vec<_>>(),
+            session_titles(f),
             f.ui.search.text(),
             f.ui.project_filter.selected()
         );
@@ -1415,12 +1444,7 @@ mod ui_tests {
             vec![f.plain],
             "query={:?} all={:?}",
             f.ui.search.text(),
-            f.ui.state
-                .borrow()
-                .all
-                .iter()
-                .map(|s| (&s.title, &s.cwd))
-                .collect::<Vec<_>>()
+            session_titles(f)
         );
         assert!(f.ui.list.row_at_index(1).is_none());
 
@@ -1454,17 +1478,7 @@ mod ui_tests {
         f.ui.refresh_list();
 
         // Act: pick the rich session from the sidebar.
-        let position =
-            f.ui.state
-                .borrow()
-                .shown
-                .iter()
-                .position(|&i| i == f.rich)
-                .unwrap();
-        select_row(f, position as i32);
-        // The row-selected notification can be deferred without a main
-        // loop; drive the same path explicitly.
-        f.ui.show_session(f.rich);
+        select_session(f, f.rich);
 
         // Assert: reader visible, title set, menu enabled.
         assert_eq!(
@@ -1491,15 +1505,7 @@ mod ui_tests {
         f.ui.jumps.emit_by_name::<()>("row-activated", &[&jump_row]);
 
         // Act: the plain session has prose only — no runs, no jumps.
-        let position =
-            f.ui.state
-                .borrow()
-                .shown
-                .iter()
-                .position(|&i| i == f.plain)
-                .unwrap();
-        select_row(f, position as i32);
-        f.ui.show_session(f.plain);
+        select_session(f, f.plain);
         assert!(expanders(f, "run-fold").is_empty());
         // The plain session still has its user prompt in the jump list.
         assert_eq!(f.ui.jump_targets.borrow().len(), 1);
@@ -1578,20 +1584,12 @@ mod ui_tests {
         assert_eq!(expanders(f, "run-fold").len(), 1);
 
         // Act: hiding a tool through its checkbox drops it from the run.
-        let bash = descendants(&f.ui.tool_checks.clone().upcast())
+        let bash = tool_checks(f)
             .into_iter()
-            .filter_map(|w| w.downcast::<gtk::CheckButton>().ok())
             .find(|c| c.label().as_deref() == Some("bash"))
             .expect("the bash checkbox");
         bash.set_active(false);
-        if !f
-            .ui
-            .state
-            .borrow()
-            .filters
-            .hidden_tools
-            .contains(&"bash".to_string())
-        {
+        if !bash_hidden(f) {
             f.ui.state
                 .borrow_mut()
                 .filters
@@ -1599,25 +1597,12 @@ mod ui_tests {
                 .push("bash".into());
             f.ui.render_reader();
         }
-        assert!(
-            f.ui.state
-                .borrow()
-                .filters
-                .hidden_tools
-                .contains(&"bash".to_string())
-        );
+        assert!(bash_hidden(f));
         assert_eq!(expanders(f, "call-fold").len(), 2);
         // Re-checking restores it without duplicating the hidden entry.
         bash.set_active(true);
         bash.set_active(true);
-        assert!(
-            !f.ui
-                .state
-                .borrow()
-                .filters
-                .hidden_tools
-                .contains(&"bash".to_string())
-        );
+        assert!(!bash_hidden(f));
 
         // Act: errors-only keeps just the failing run.
         f.ui.errors_only.set_active(true);
@@ -1795,12 +1780,7 @@ mod ui_tests {
 
         // Act: cancel the confirmation.
         f.ui.confirm_delete();
-        let dialog = f
-            .shell
-            .window
-            .visible_dialog()
-            .and_downcast::<adw::AlertDialog>()
-            .expect("the confirm dialog");
+        let dialog = alert_dialog(f, "the confirm dialog");
         dialog.emit_by_name::<()>("response", &[&"cancel"]);
         pump();
         // Assert: nothing removed.
@@ -1809,12 +1789,7 @@ mod ui_tests {
 
         // Act: confirm deletion of the plain session.
         f.ui.confirm_delete();
-        let dialog = f
-            .shell
-            .window
-            .visible_dialog()
-            .and_downcast::<adw::AlertDialog>()
-            .expect("the confirm dialog");
+        let dialog = alert_dialog(f, "the confirm dialog");
         dialog.emit_by_name::<()>("response", &[&"delete"]);
         pump();
         // Assert: file gone, list shrunk, indices shifted, reader reset.
@@ -1865,22 +1840,12 @@ mod ui_tests {
 
         // Act
         f.ui.confirm_delete();
-        let dialog = f
-            .shell
-            .window
-            .visible_dialog()
-            .and_downcast::<adw::AlertDialog>()
-            .expect("the confirm dialog");
+        let dialog = alert_dialog(f, "the confirm dialog");
         dialog.emit_by_name::<()>("response", &[&"delete"]);
         pump();
 
         // Assert: the failure surfaces as an error dialog; state intact.
-        let fail = f
-            .shell
-            .window
-            .visible_dialog()
-            .and_downcast::<adw::AlertDialog>()
-            .expect("the error dialog");
+        let fail = alert_dialog(f, "the error dialog");
         assert_eq!(
             fail.heading().as_deref(),
             Some("Could not delete the session")
