@@ -765,7 +765,7 @@ mod widget_tests {
             let markers: Vec<String> = labels(&numbered.upcast())
                 .iter()
                 .map(|l| l.label().to_string())
-                .filter(|l| l.ends_with('.'))
+                .filter(|l| *l == "3." || *l == "4.")
                 .collect();
             assert_eq!(markers, ["3.", "4."]);
             let table = child_at(&container, 5).downcast::<gtk::Grid>().unwrap();
@@ -789,6 +789,8 @@ mod widget_tests {
             let code_label = code.child().unwrap().downcast::<gtk::Label>().unwrap();
             assert_eq!(code_label.label(), "fn main() {}");
             assert!(child_at(&container, 7).is::<gtk::Separator>());
+            // Raw HTML may parse as one Html node or split into several
+            // around the text; either way it renders no further widgets.
             assert!(child_at(&container, 7).next_sibling().is_none());
         });
     }

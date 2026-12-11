@@ -142,7 +142,15 @@ pub fn with_gtk(f: impl FnOnce() + Send + 'static) -> bool {
     });
     let (done_tx, done_rx) = channel();
     let job = Box::new(move || {
+        // Keep panic output on stderr even though the payload is re-thrown
+        // on the test thread: CI logs then show which assertion failed.
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            eprintln!("GTK test panic: {info}");
+            default_hook(info);
+        }));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+        let _ = std::panic::take_hook();
         let _ = done_tx.send(result);
     });
     if tx.send(job).is_err() {
