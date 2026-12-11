@@ -141,7 +141,7 @@ pub fn present(app: &adw::Application) {
 
     let ui = Rc::new(build_ui(all));
     *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
-    let _shell = Shell::new(app, &ui.split);
+    let shell = Shell::new(app, &ui.split);
     connect_signals(&ui);
     // Restore the last open project when it still exists in the store.
     let last = prefs::load_nav().last_project;
@@ -152,6 +152,15 @@ pub fn present(app: &adw::Application) {
         Some(project) if known => ui.show_project_sessions(&project),
         _ => ui.show_projects(),
     }
+    // The lists are filled before the window's first frame; on the macOS
+    // backend that first paint can otherwise stay blank until an input
+    // event forces a redraw. Queue one explicitly once everything is up,
+    // and again after the first frame lands.
+    ui.split.queue_draw();
+    let window = shell.window.clone();
+    gtk4::glib::idle_add_local_once(move || {
+        window.queue_draw();
+    });
 }
 
 fn install_css() {
@@ -232,10 +241,10 @@ fn build_sessions_view() -> (gtk::ListBox, gtk::ScrolledWindow) {
     let list = gtk::ListBox::builder()
         .css_classes(["boxed-list"])
         .selection_mode(gtk::SelectionMode::None)
-        .margin_top(12)
-        .margin_bottom(24)
-        .margin_start(24)
-        .margin_end(24)
+        .margin_top(6)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
         .build();
     let scroll = gtk::ScrolledWindow::builder()
         .child(&list)
@@ -300,9 +309,12 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
     content_header.set_title_widget(Some(&title));
 
     // Back out of the sessions list or the reader; hidden in Projects.
+    // Flat so it sits flush against the header's start edge, right by
+    // the paned divider.
     let back = gtk::Button::builder()
         .icon_name("go-previous-symbolic")
         .tooltip_text("Back to projects (Esc)")
+        .css_classes(["flat"])
         .visible(false)
         .build();
     content_header.pack_start(&back);
@@ -1199,8 +1211,10 @@ fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxR
     let row_box = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(2)
-        .margin_top(6)
-        .margin_bottom(6)
+        .margin_top(8)
+        .margin_bottom(8)
+        .margin_start(12)
+        .margin_end(12)
         .build();
     row_box.append(&label);
     row_box.append(&caption);
