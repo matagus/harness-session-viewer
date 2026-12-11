@@ -60,11 +60,6 @@ const CSS: &str = "
   background: alpha(currentColor, 0.09);
   min-height: 1px;
 }
-/* Pull the content header's start widgets (Back) closer to the paned
-   divider: libadwaita pads the header box by 7px on each side. */
-.content-header > windowhandle > box {
-  padding-left: 2px;
-}
 ";
 
 /// Which view the main pane is showing.
@@ -122,7 +117,7 @@ struct Ui {
     main_list: gtk::ListBox,
     main_scroll: gtk::ScrolledWindow,
     chips: gtk::Box,
-    back: gtk::Button,
+    close_reader: gtk::Button,
     title: adw::WindowTitle,
     chip_buttons: [gtk::ToggleButton; 4],
     fold_all: gtk::Button,
@@ -316,19 +311,7 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
 
     let title = adw::WindowTitle::new("Session Viewer", "");
     let content_header = adw::HeaderBar::new();
-    content_header.add_css_class("content-header");
     content_header.set_title_widget(Some(&title));
-
-    // Back out of the sessions list or the reader; hidden in Projects.
-    // Flat so it sits flush against the header's start edge, right by
-    // the paned divider.
-    let back = gtk::Button::builder()
-        .icon_name("go-previous-symbolic")
-        .tooltip_text("Back to projects (Esc)")
-        .css_classes(["flat"])
-        .visible(false)
-        .build();
-    content_header.pack_start(&back);
 
     // Reveals the sidebar again once hidden; sits where the sidebar was.
     let sidebar_show = gtk::Button::builder()
@@ -350,6 +333,16 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         .sensitive(false)
         .build();
     content_header.pack_end(&session_menu);
+
+    // Close the open transcript and return to its sessions list; only
+    // visible while reading, at the far right past the session menu.
+    let close_reader = gtk::Button::builder()
+        .icon_name("window-close-symbolic")
+        .tooltip_text("Close session (Esc)")
+        .css_classes(["flat"])
+        .visible(false)
+        .build();
+    content_header.pack_end(&close_reader);
 
     let filters = prefs::load();
     let (chips, chip_buttons, fold_all, errors_only, tool_checks) = build_chips(filters.clone());
@@ -395,7 +388,7 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
         main_list,
         main_scroll,
         chips,
-        back,
+        close_reader,
         title,
         chip_buttons,
         fold_all,
@@ -664,12 +657,12 @@ impl Ui {
         self.title.set_subtitle(&subtitle);
     }
 
-    /// Header widgets follow the view: Back outside Projects, chips and
-    /// session menu only in the reader.
+    /// Header widgets follow the view: the close button, chips and
+    /// session menu only exist while reading a session.
     fn sync_view_widgets(&self) {
         let state = self.state.borrow();
         let reader = state.view == View::Reader;
-        self.back.set_visible(state.view != View::Projects);
+        self.close_reader.set_visible(reader);
         self.chips.set_visible(reader);
         self.session_menu.set_sensitive(reader);
     }
@@ -1370,7 +1363,7 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
     }
     {
         let ui2 = ui.clone();
-        ui.back.connect_clicked(move |_| ui2.go_back());
+        ui.close_reader.connect_clicked(move |_| ui2.go_back());
     }
     {
         let ui2 = ui.clone();
@@ -2281,7 +2274,7 @@ mod ui_tests {
             f.ui.content_stack.visible_child_name().as_deref(),
             Some("empty")
         );
-        assert!(!f.ui.back.is_visible());
+        assert!(!f.ui.close_reader.is_visible());
 
         // Act: click the first project row.
         activate_sidebar(f, 0);
@@ -2294,18 +2287,19 @@ mod ui_tests {
         assert_eq!(f.ui.state.borrow().main_shown, vec![f.rich]);
         assert_eq!(f.ui.title.title(), basename(&rich_cwd));
         assert!(f.ui.title.subtitle().contains("1 session"));
-        assert!(f.ui.back.is_visible());
+        // Listing sessions shows no header buttons.
+        assert!(!f.ui.close_reader.is_visible());
         // Single-project rows drop the redundant project caption.
         assert_eq!(main_row_captions(f), vec!["2025-01-02"]);
 
-        // Act & Assert: back returns to Projects.
-        f.ui.back.emit_clicked();
+        // Act & Assert: Esc (the back action) returns to Projects.
+        f.ui.go_back();
         assert_eq!(f.ui.state.borrow().view, View::Projects);
         assert_eq!(
             f.ui.content_stack.visible_child_name().as_deref(),
             Some("empty")
         );
-        assert!(!f.ui.back.is_visible());
+        assert!(!f.ui.close_reader.is_visible());
     }
 
     /// Caption labels of the main-pane session rows, in order.
@@ -2502,25 +2496,32 @@ mod ui_tests {
         set_query(f, "");
         f.ui.show_projects();
 
-        // Assert: outside the reader, chips hidden and menu disabled.
+        // Assert: outside the reader, chips hidden, menu disabled, no
+        // close button.
         assert!(!f.ui.chips.is_visible());
         assert!(!f.ui.session_menu.is_sensitive());
+        assert!(!f.ui.close_reader.is_visible());
 
         // Act: drill into a project — still not the reader.
         let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
         f.ui.show_project_sessions(&rich_cwd);
         assert!(!f.ui.chips.is_visible());
         assert!(!f.ui.session_menu.is_sensitive());
+        assert!(!f.ui.close_reader.is_visible());
 
-        // Act: open the session — chips and menu come alive.
+        // Act: open the session — chips, menu and close button come alive.
         select_session(f, f.rich);
         assert!(f.ui.chips.is_visible());
         assert!(f.ui.session_menu.is_sensitive());
+        assert!(f.ui.close_reader.is_visible());
 
-        // Act & Assert: leaving the reader hides them again.
-        f.ui.go_back();
+        // Act & Assert: the close button returns to the sessions list and
+        // hides the reader-only widgets again.
+        f.ui.close_reader.emit_clicked();
+        assert!(matches!(f.ui.state.borrow().view, View::Sessions { .. }));
         assert!(!f.ui.chips.is_visible());
         assert!(!f.ui.session_menu.is_sensitive());
+        assert!(!f.ui.close_reader.is_visible());
     }
 
     #[test]
