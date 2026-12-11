@@ -1286,6 +1286,14 @@ mod ui_tests {
     /// Every widget under `root`, depth-first in child order.
     fn descendants(root: &gtk::Widget) -> Vec<gtk::Widget> {
         let mut out = Vec::new();
+        // Expander children are not always reachable through first_child
+        // before the widget is realized; ask the expander directly too.
+        if let Ok(expander) = root.clone().downcast::<gtk::Expander>()
+            && let Some(child) = expander.child()
+        {
+            out.push(child.clone());
+            out.extend(descendants(&child));
+        }
         let mut child = root.first_child();
         while let Some(c) = child {
             out.push(c.clone());
@@ -1354,7 +1362,19 @@ mod ui_tests {
         set_query(f, "");
         f.ui.project_filter.set_selected(0);
         f.ui.refresh_list();
-        assert_eq!(f.ui.state.borrow().shown.len(), 2);
+        assert_eq!(
+            f.ui.state.borrow().shown.len(),
+            2,
+            "all={:?} query={:?} sel={}",
+            f.ui.state
+                .borrow()
+                .all
+                .iter()
+                .map(|s| (&s.title, &s.cwd))
+                .collect::<Vec<_>>(),
+            f.ui.search.text(),
+            f.ui.project_filter.selected()
+        );
 
         // Act & Assert: search narrows to the matching conversation.
         set_query(f, "hello");
@@ -1456,7 +1476,12 @@ mod ui_tests {
                 .any(|l| l.contains("You · fix the bug · 1 image"))
         );
         assert!(labels.iter().any(|l| l == "all done"));
-        assert_eq!(expanders(f, "thinking-fold").len(), 1);
+        assert_eq!(
+            expanders(f, "thinking-fold").len(),
+            1,
+            "labels={:?}",
+            reader_labels(f)
+        );
         let runs = expanders(f, "run-fold");
         assert_eq!(runs.len(), 1);
         assert!(runs[0].label().unwrap().contains("Ran 3 tools · 2 failed"));
@@ -1585,7 +1610,11 @@ mod ui_tests {
         assert!(
             reader_labels(f)
                 .iter()
-                .any(|l| l.contains("no conversation yet"))
+                .any(|l| l.contains("no conversation yet")),
+            "labels={:?} current={:?} filters={:?}",
+            reader_labels(f),
+            f.ui.state.borrow().current,
+            f.ui.state.borrow().filters
         );
         reset_filters(f);
     }
