@@ -731,24 +731,24 @@ mod widget_tests {
         child
     }
 
+    /// One of every block kind we render, plus raw HTML we ignore.
+    const EVERY_BLOCK: &str = concat!(
+        "# Title\n\n",
+        "plain **bold** text\n\n",
+        "> quoted prose\n\n",
+        "- first\n- second\n\n",
+        "3. three\n4. four\n\n",
+        "| h1 | h2 |\n| -- | -- |\n| a | b |\n\n",
+        "```rust\nfn main() {}\n```\n\n",
+        "---\n\n",
+        "<div>raw html</div>\n",
+    );
+
     #[test]
     fn render_into_builds_native_widgets_for_every_block_kind() {
         with_gtk(move || {
-            // Arrange: one of every block we render, plus HTML we ignore.
-            let source = concat!(
-                "# Title\n\n",
-                "plain **bold** text\n\n",
-                "> quoted prose\n\n",
-                "- first\n- second\n\n",
-                "3. three\n4. four\n\n",
-                "| h1 | h2 |\n| -- | -- |\n| a | b |\n\n",
-                "```rust\nfn main() {}\n```\n\n",
-                "---\n\n",
-                "<div>raw html</div>\n",
-            );
-
-            // Act
-            let container = rendered(source);
+            // Act: one of every block we render, plus HTML we ignore.
+            let container = rendered(EVERY_BLOCK);
             let kids: Vec<gtk::Widget> = {
                 let mut out = Vec::new();
                 let mut c = container.first_child();
