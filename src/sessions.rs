@@ -82,29 +82,18 @@ impl Session {
 fn push_message_events(events: &mut Vec<Event>, message: &Message) {
     match message.role.as_str() {
         "user" => {
-            let images = match &message.content {
-                Content::Blocks(blocks) => {
-                    blocks.iter().filter(|b| matches!(b, Block::Image)).count()
-                }
-                _ => 0,
-            };
+            let images = message
+                .blocks()
+                .iter()
+                .filter(|b| matches!(b, Block::Image))
+                .count();
             events.push(Event::Prompt {
                 text: message.text(),
                 images,
             });
         }
         "assistant" => {
-            let Content::Blocks(blocks) = &message.content else {
-                let text = message.text();
-                if !text.trim().is_empty() {
-                    events.push(Event::Text {
-                        text,
-                        final_answer: false,
-                    });
-                }
-                return;
-            };
-            for block in blocks {
+            for block in message.blocks() {
                 match block {
                     Block::Text { text } if !text.trim().is_empty() => {
                         events.push(Event::Text {
@@ -207,14 +196,21 @@ struct Message {
     is_error: bool,
 }
 
-/// Message content: a plain string (system) or a list of typed blocks.
+/// Message content: a list of typed blocks. A plain string (older or
+/// system messages) deserializes into a single text block, so downstream
+/// code only ever sees blocks.
 #[derive(Debug, Default, Deserialize)]
 #[serde(untagged)]
 enum Content {
-    Text(String),
     Blocks(Vec<Block>),
+    Text(#[serde(deserialize_with = "text_block")] Vec<Block>),
     #[default]
     None,
+}
+
+/// Wraps a plain-string content payload into one text block.
+fn text_block<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Block>, D::Error> {
+    String::deserialize(d).map(|text| vec![Block::Text { text }])
 }
 
 #[derive(Debug, Deserialize)]
@@ -240,20 +236,24 @@ enum Block {
 }
 
 impl Message {
+    /// The content blocks; absent content behaves like an empty list.
+    fn blocks(&self) -> &[Block] {
+        match &self.content {
+            Content::Blocks(blocks) | Content::Text(blocks) => blocks,
+            Content::None => &[],
+        }
+    }
+
     /// All text blocks joined; thinking and tool calls stay out.
     fn text(&self) -> String {
-        match &self.content {
-            Content::Text(s) => s.clone(),
-            Content::Blocks(blocks) => blocks
-                .iter()
-                .filter_map(|b| match b {
-                    Block::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-            Content::None => String::new(),
-        }
+        self.blocks()
+            .iter()
+            .filter_map(|b| match b {
+                Block::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 }
 
