@@ -749,15 +749,6 @@ mod widget_tests {
 
             // Act
             let container = rendered(source);
-            // CI diagnostics: write straight to fd 2, bypassing any Rust
-            // output capture or buffering.
-            fn dbg(msg: &str) {
-                use std::io::Write;
-                let _ = std::fs::File::options()
-                    .write(true)
-                    .open("/dev/stderr")
-                    .and_then(|mut f| f.write_all(msg.as_bytes()));
-            }
             let kids: Vec<gtk::Widget> = {
                 let mut out = Vec::new();
                 let mut c = container.first_child();
@@ -767,58 +758,90 @@ mod widget_tests {
                 }
                 out
             };
-            let mut dump = String::new();
-            for (i, w) in kids.iter().enumerate() {
-                dump.push_str(&format!("child {i}: {}\n", w.type_().name()));
-            }
+            let all = labels(&container.clone().upcast());
+            let texts: Vec<String> = all.iter().map(|l| l.label().to_string()).collect();
+            // One report for any failing check; written straight to fd 2
+            // so it survives CI log capture.
+            let dump = format!(
+                "kids: {:?}\nlabels: {texts:?}\n",
+                kids.iter()
+                    .map(|w| w.type_().name().to_string())
+                    .collect::<Vec<_>>()
+            );
+            let check = |ok: bool, what: &str| {
+                if !ok {
+                    use std::io::Write;
+                    let _ = std::fs::File::options()
+                        .write(true)
+                        .open("/dev/stderr")
+                        .and_then(|mut f| {
+                            f.write_all(format!("FAILED CHECK: {what}\n{dump}").as_bytes())
+                        });
+                    panic!("failed check: {what}\n{dump}");
+                }
+            };
 
             // Assert by role, not position: markdown parser versions may
             // split raw HTML differently, so find each widget by kind.
-            let all = labels(&container.clone().upcast());
-            let texts: Vec<String> = all.iter().map(|l| l.label().to_string()).collect();
-            dump.push_str(&format!("labels: {texts:?}\n"));
-            dbg(&dump);
-            assert!(
+            check(
                 all.iter()
                     .any(|l| l.label() == "Title" && l.has_css_class("title-1")),
-                "{dump}"
+                "title heading",
             );
-            assert!(
+            check(
                 texts.iter().any(|t| t == "plain <b>bold</b> text"),
-                "{dump}"
+                "paragraph markup",
             );
-            assert!(kids.iter().any(|w| w.has_css_class("md-quote")), "{dump}");
-            assert_eq!(
-                kids.iter().filter(|w| w.has_css_class("md-list")).count(),
-                2,
-                "{dump}"
+            check(
+                kids.iter().any(|w| w.has_css_class("md-quote")),
+                "blockquote box",
             );
-            assert!(
+            check(
+                kids.iter().filter(|w| w.has_css_class("md-list")).count() == 2,
+                "two lists",
+            );
+            check(
                 texts.iter().any(|t| t == "3.") && texts.iter().any(|t| t == "4."),
-                "{dump}"
+                "ordered markers",
             );
             let table = kids
                 .iter()
-                .find_map(|w| w.clone().downcast::<gtk::Grid>().ok())
-                .unwrap_or_else(|| panic!("no table grid:\n{dump}"));
-            assert!(table.has_css_class("md-table"));
+                .find_map(|w| w.clone().downcast::<gtk::Grid>().ok());
+            check(table.is_some(), "table grid");
+            let table = table.unwrap();
+            check(table.has_css_class("md-table"), "table css class");
             let cells = labels(&table.upcast());
-            assert!(cells[0].has_css_class("heading"));
-            assert!(
+            check(
+                !cells.is_empty() && cells[0].has_css_class("heading"),
+                "header cell class",
+            );
+            check(
                 cells
                     .iter()
-                    .any(|l| l.label() == "b" && !l.has_css_class("heading"))
+                    .any(|l| l.label() == "b" && !l.has_css_class("heading")),
+                "body cell class",
             );
             let code = kids
                 .iter()
-                .find_map(|w| w.clone().downcast::<gtk::ScrolledWindow>().ok())
-                .unwrap_or_else(|| panic!("no code frame:\n{dump}"));
-            assert!(code.has_css_class("md-code-frame"));
-            let code_label = code.child().unwrap().downcast::<gtk::Label>().unwrap();
-            assert_eq!(code_label.label(), "fn main() {}", "{dump}");
-            assert!(kids.iter().any(|w| w.is::<gtk::Separator>()), "{dump}");
-            // Raw HTML renders no widgets of its own.
-            assert!(!texts.iter().any(|t| t.contains("raw html")), "{dump}");
+                .find_map(|w| w.clone().downcast::<gtk::ScrolledWindow>().ok());
+            check(code.is_some(), "code frame");
+            let code = code.unwrap();
+            check(code.has_css_class("md-code-frame"), "code frame css class");
+            let code_label = code.child().and_downcast::<gtk::Label>();
+            check(
+                code_label
+                    .as_ref()
+                    .is_some_and(|l| l.label() == "fn main() {}"),
+                "code label text",
+            );
+            check(
+                kids.iter().any(|w| w.is::<gtk::Separator>()),
+                "thematic break",
+            );
+            check(
+                !texts.iter().any(|t| t.contains("raw html")),
+                "raw html ignored",
+            );
         });
     }
 
