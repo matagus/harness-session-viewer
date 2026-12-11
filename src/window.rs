@@ -10,6 +10,7 @@ use libadwaita::prelude::*;
 
 use harness_session_viewer::{markdown_view, paths, sessions};
 
+use crate::appearance;
 use crate::prefs::{self, Filters};
 use crate::shell::Shell;
 use crate::transcript::{self, Item};
@@ -60,6 +61,12 @@ const CSS: &str = "
   background: alpha(currentColor, 0.09);
   min-height: 1px;
 }
+/* Increase contrast (macOS): firm up the custom dimmed text and rules.
+   libadwaita's own .high-contrast stylesheet handles its widgets. */
+.high-contrast .run-fold > title,
+.high-contrast .meta-row { color: alpha(currentColor, 0.9); }
+.high-contrast .item-rule { background: alpha(currentColor, 0.35); }
+.high-contrast .call-rule { background: alpha(currentColor, 0.25); }
 ";
 
 /// Mutable data behind the widgets.
@@ -114,7 +121,11 @@ pub fn present(app: &adw::Application) {
 
     let ui = Rc::new(build_ui(all, projects));
     *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
-    let _shell = Shell::new(app, &ui.split);
+    let shell = Shell::new(app, &ui.split);
+    // "System" appearance is libadwaita's default colour scheme; make the
+    // macOS accessibility preferences (Reduce motion, Increase contrast)
+    // reach the UI too, now and whenever they change.
+    appearance::follow(&shell.window);
     connect_signals(&ui);
     ui.refresh_list();
 }
@@ -1302,6 +1313,7 @@ mod ui_tests {
         app.register(None::<&gio::Cancellable>)
             .expect("register app");
         let shell = Shell::new(&app, &ui.split);
+        appearance::follow(&shell.window);
         connect_signals(&ui);
         ui.refresh_list();
         Some(Fixture {
@@ -1913,6 +1925,47 @@ mod ui_tests {
 
         // Assert: still exactly the one window.
         assert_eq!(app.windows().len(), 1);
+    }
+
+    #[test]
+    fn reduce_motion_disables_the_transcript_fold_animations() {
+        with_gtk(|| with_fixture(reduce_motion_disables_the_transcript_fold_animations_inner));
+    }
+    fn reduce_motion_disables_the_transcript_fold_animations_inner(f: &Fixture) {
+        reset_filters(f);
+        let settings =
+            gtk::Settings::for_display(&gtk::prelude::WidgetExt::display(&f.shell.window));
+        let before = settings.is_gtk_enable_animations();
+        // Arrange: the rich transcript with every kind of fold visible.
+        f.ui.state.borrow_mut().filters.thinking = true;
+        f.ui.state.borrow_mut().filters.tools = true;
+        f.ui.show_session(f.rich);
+        let folds = || {
+            ["run-fold", "thinking-fold", "call-fold", "error"]
+                .iter()
+                .flat_map(|class| expanders(f, class))
+                .collect::<Vec<_>>()
+        };
+        assert!(!folds().is_empty());
+        // Act: Reduce motion arrives through GtkSettings (the macOS KVO
+        // bridge and the settings portal both land there).
+        settings.set_gtk_enable_animations(false);
+        pump();
+        // Assert: libadwaita reports animations off for every fold — the
+        // expand/collapse transitions are disabled without a re-render.
+        assert!(folds().iter().all(|e| !adw::is_animations_enabled(e)));
+        // Act: the preference goes back off.
+        settings.set_gtk_enable_animations(true);
+        pump();
+        // Assert: animations follow again (unless the OS itself reduced
+        // motion, in which case staying off is correct).
+        let expected = before && !appearance::query().reduce_motion;
+        assert_eq!(settings.is_gtk_enable_animations(), expected);
+        assert!(
+            folds()
+                .iter()
+                .all(|e| adw::is_animations_enabled(e) == expected)
+        );
     }
 
     #[test]
