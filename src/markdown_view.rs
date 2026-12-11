@@ -819,8 +819,9 @@ mod widget_tests {
 
             // Assert: the paragraph renders, the definition adds no widget.
             let paragraph = child_at(&container, 0).downcast::<gtk::Label>().unwrap();
-            assert!(paragraph.label().contains("note"));
-            assert!(paragraph.label().contains("tail"));
+            // Footnote references and inline HTML have no visual form;
+            // the surrounding text survives.
+            assert_eq!(paragraph.label(), "see  and raw tail");
             assert!(child_at(&container, 0).next_sibling().is_none());
         });
     }
