@@ -149,41 +149,63 @@ mod tests {
 
     #[test]
     fn relative_paths_resolve_against_the_session_cwd() {
+        // Arrange
         let dir = fixture();
-        let found = mentions("see src/foo.rs:42:7 now", dir.path());
-        assert_eq!(found.len(), 1);
-        assert_eq!(
-            &"see src/foo.rs:42:7 now"[found[0].start..found[0].end],
-            "src/foo.rs:42:7"
-        );
-        assert_eq!(found[0].resolved, dir.path().join("src/foo.rs"));
+        let text = "see src/foo.rs:42:7 now";
+
+        // Act
+        let found = mentions(text, dir.path());
         // The app cwd is irrelevant: another cwd finds nothing.
-        assert!(mentions("see src/foo.rs now", Path::new("/nonexistent-hsv")).is_empty());
+        let other_cwd = mentions("see src/foo.rs now", Path::new("/nonexistent-hsv"));
+
+        // Assert
+        assert_eq!(found.len(), 1);
+        assert_eq!(&text[found[0].start..found[0].end], "src/foo.rs:42:7");
+        assert_eq!(found[0].resolved, dir.path().join("src/foo.rs"));
+        assert!(other_cwd.is_empty());
     }
 
     #[test]
     fn absolute_paths_and_missing_paths() {
+        // Arrange
         let dir = fixture();
         let abs = format!("edit {}", dir.path().join("src/foo.rs").display());
+
+        // Act
         let found = mentions(&abs, Path::new("/nonexistent-hsv"));
+        let missing = mentions("src/missing.rs and /no/such/file", dir.path());
+
+        // Assert
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].resolved, dir.path().join("src/foo.rs"));
-        assert!(mentions("src/missing.rs and /no/such/file", dir.path()).is_empty());
+        assert!(missing.is_empty());
     }
 
     #[test]
     fn line_and_col_suffixes_are_stripped_only_when_numeric() {
-        assert_eq!(strip_line_col("src/foo.rs:42"), "src/foo.rs");
-        assert_eq!(strip_line_col("src/foo.rs:42:7"), "src/foo.rs");
-        assert_eq!(strip_line_col("src/foo.rs:42:x"), "src/foo.rs:42:x");
-        assert_eq!(strip_line_col("src/foo.rs:"), "src/foo.rs:");
-        assert_eq!(strip_line_col("src/foo.rs"), "src/foo.rs");
+        // Arrange: (token, expected path part) pairs.
+        let cases = [
+            ("src/foo.rs:42", "src/foo.rs"),
+            ("src/foo.rs:42:7", "src/foo.rs"),
+            ("src/foo.rs:42:x", "src/foo.rs:42:x"),
+            ("src/foo.rs:", "src/foo.rs:"),
+            ("src/foo.rs", "src/foo.rs"),
+        ];
+
+        for (token, expected) in cases {
+            // Act
+            let path = strip_line_col(token);
+
+            // Assert
+            assert_eq!(path, expected, "{token}");
+        }
     }
 
     #[test]
     fn sentence_punctuation_is_trimmed_from_mentions() {
+        // Arrange
         let dir = fixture();
-        for text in [
+        let texts = [
             "open src/foo.rs.",
             "(src/foo.rs)",
             "open src/foo.rs,",
@@ -192,8 +214,13 @@ mod tests {
             "src/foo.rs!?;",
             "`src/foo.rs`",
             "\"src/foo.rs\"",
-        ] {
+        ];
+
+        for text in texts {
+            // Act
             let found = mentions(text, dir.path());
+
+            // Assert
             assert_eq!(found.len(), 1, "{text}");
             assert_eq!(found[0].resolved, dir.path().join("src/foo.rs"), "{text}");
         }
@@ -201,49 +228,76 @@ mod tests {
 
     #[test]
     fn punctuation_only_tokens_are_not_mentions() {
+        // Arrange: "." starts a candidate but trims to nothing; ":42:7"
+        // loses its whole token to the two-step numeric-suffix strip.
         let dir = fixture();
-        // "." starts a candidate but trims to nothing; ":42:7" loses its
-        // whole token to the two-step numeric-suffix strip.
-        assert!(mentions(". :42:7", dir.path()).is_empty());
-        assert_eq!(strip_suffix("..."), None);
-        assert_eq!(strip_suffix(":42:7"), None);
-        assert_eq!(strip_suffix("a.rs:7"), Some(("a.rs", 6)));
+
+        // Act
+        let found = mentions(". :42:7", dir.path());
+        let dots = strip_suffix("...");
+        let digits = strip_suffix(":42:7");
+        let real = strip_suffix("a.rs:7");
+
+        // Assert
+        assert!(found.is_empty());
+        assert_eq!(dots, None);
+        assert_eq!(digits, None);
+        assert_eq!(real, Some(("a.rs", 6)));
     }
 
     #[test]
     fn trailing_punctuation_trims_only_unmatched_closers() {
-        for (raw, trimmed) in [
+        // Arrange: (raw token, expected trim) pairs.
+        let cases = [
             ("a/b.rs.,;:!??", "a/b.rs"),
             ("f(x)", "f(x)"),   // balanced parens stay
             ("f(x))", "f(x)"),  // unmatched closer goes
             ("a[b]}}", "a[b]"), // mixed bracket kinds
             ("...", ""),        // punctuation-only tokens vanish
             ("plain", "plain"),
-        ] {
-            assert_eq!(trim_trailing_punctuation(raw), trimmed, "{raw}");
+        ];
+
+        for (raw, trimmed) in cases {
+            // Act
+            let result = trim_trailing_punctuation(raw);
+
+            // Assert
+            assert_eq!(result, trimmed, "{raw}");
         }
     }
 
     #[test]
     fn urls_and_glued_words_are_not_paths() {
+        // Arrange
         let dir = fixture();
-        for text in [
+        let texts = [
             "https://x.y/src/foo.rs",
             "xsrc/foo.rs",
             "no paths here",
             "~not-home/x",
             "word-with/slash-but-missing.rs",
-        ] {
-            assert!(mentions(text, dir.path()).is_empty(), "{text}");
+        ];
+
+        for text in texts {
+            // Act
+            let found = mentions(text, dir.path());
+
+            // Assert
+            assert!(found.is_empty(), "{text}");
         }
     }
 
     #[test]
     fn multiple_mentions_keep_their_spans_in_order() {
+        // Arrange
         let dir = fixture();
         dir.write("src/bar.rs", "");
         let text = "src/foo.rs then src/bar.rs:3 and src/foo.rs again";
+
+        // Act
         let found = mentions(text, dir.path());
+
+        // Assert
         assert_eq!(found.len(), 3);
         let spans: Vec<&str> = found.iter().map(|m| &text[m.start..m.end]).collect();
         assert_eq!(spans, ["src/foo.rs", "src/bar.rs:3", "src/foo.rs"]);
@@ -252,19 +306,30 @@ mod tests {
 
     #[test]
     fn home_relative_paths_use_home() {
+        // Arrange
         let dir = fixture();
         let _lock = env_guard();
         let _home = EnvVar::set("HOME", dir.path());
+
+        // Act
         let found = mentions("config in ~/src/foo.rs now", Path::new("/nonexistent-hsv"));
+
+        // Assert
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].resolved, dir.path().join("src/foo.rs"));
     }
 
     #[test]
     fn home_relative_paths_need_home_to_be_set() {
+        // Arrange
         let dir = fixture();
         let _lock = env_guard();
         let _home = EnvVar::unset("HOME");
-        assert!(mentions("~/src/foo.rs", dir.path()).is_empty());
+
+        // Act
+        let found = mentions("~/src/foo.rs", dir.path());
+
+        // Assert
+        assert!(found.is_empty());
     }
 }

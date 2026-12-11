@@ -415,29 +415,48 @@ mod tests {
 
     #[test]
     fn inline_markup_escapes_and_styles() {
+        // Arrange
+        let source = "a < b **bold** `code` [link](https://x.y)";
+
+        // Act
+        let markup = para(source);
+
+        // Assert
         assert_eq!(
-            para("a < b **bold** `code` [link](https://x.y)"),
+            markup,
             "a &lt; b <b>bold</b> <tt>code</tt> <a href=\"https://x.y\">link</a>"
         );
     }
 
     #[test]
     fn inline_markup_covers_emphasis_deletes_breaks_and_images() {
-        assert_eq!(para("*it* ~~gone~~"), "<i>it</i> <s>gone</s>");
-        assert_eq!(para("![alt text](pic.png)"), "<i>[image: alt text]</i>");
-        // Hard break (two trailing spaces) becomes a newline.
-        assert_eq!(para("one  \ntwo"), "one\ntwo");
-        // Styled link labels keep their styling; plain text is not
-        // re-autolinked (GFM already links bare URLs inside labels itself).
-        assert_eq!(
-            para("[**bold** label](https://a.b)"),
-            "<a href=\"https://a.b\"><b>bold</b> label</a>"
-        );
+        // Arrange: (source, expected markup) pairs.
+        let cases = [
+            ("*it* ~~gone~~", "<i>it</i> <s>gone</s>"),
+            ("![alt text](pic.png)", "<i>[image: alt text]</i>"),
+            // Hard break (two trailing spaces) becomes a newline.
+            ("one  \ntwo", "one\ntwo"),
+            // Styled link labels keep their styling; plain text is not
+            // re-autolinked (GFM already links bare URLs inside labels itself).
+            (
+                "[**bold** label](https://a.b)",
+                "<a href=\"https://a.b\"><b>bold</b> label</a>",
+            ),
+        ];
+
+        for (source, expected) in cases {
+            // Act
+            let markup = para(source);
+
+            // Assert
+            assert_eq!(markup, expected, "{source}");
+        }
     }
 
     #[test]
     fn is_web_url_accepts_only_http_schemes() {
-        for (url, expected) in [
+        // Arrange: (url, accepted?) pairs.
+        let cases = [
             ("http://x.y", true),
             ("https://x.y", true),
             ("HTTPS://x.y", false),
@@ -446,95 +465,159 @@ mod tests {
             ("javascript:alert(1)", false),
             ("hsv-file:/tmp/x", false),
             ("", false),
-        ] {
-            assert_eq!(is_web_url(url), expected, "{url}");
+        ];
+
+        for (url, expected) in cases {
+            // Act
+            let accepted = is_web_url(url);
+
+            // Assert
+            assert_eq!(accepted, expected, "{url}");
         }
     }
 
     #[test]
     fn autolink_wraps_bare_urls_and_escapes() {
-        assert_eq!(
-            autolink("see https://x.y/a?b=1&c=2 now"),
-            "see <a href=\"https://x.y/a?b=1&amp;c=2\">https://x.y/a?b=1&amp;c=2</a> now"
-        );
-        assert_eq!(
-            autolink("http://a.b and https://c.d"),
-            "<a href=\"http://a.b\">http://a.b</a> and <a href=\"https://c.d\">https://c.d</a>"
-        );
+        // Arrange: (text, expected markup) pairs.
+        let cases = [
+            (
+                "see https://x.y/a?b=1&c=2 now",
+                "see <a href=\"https://x.y/a?b=1&amp;c=2\">https://x.y/a?b=1&amp;c=2</a> now",
+            ),
+            (
+                "http://a.b and https://c.d",
+                "<a href=\"http://a.b\">http://a.b</a> and <a href=\"https://c.d\">https://c.d</a>",
+            ),
+        ];
+
+        for (text, expected) in cases {
+            // Act
+            let markup = autolink(text);
+
+            // Assert
+            assert_eq!(markup, expected, "{text}");
+        }
     }
 
     #[test]
     fn autolink_trims_sentence_punctuation() {
-        assert_eq!(
-            autolink("go to https://x.y."),
-            "go to <a href=\"https://x.y\">https://x.y</a>."
-        );
-        assert_eq!(
-            autolink("(see https://x.y)"),
-            "(see <a href=\"https://x.y\">https://x.y</a>)"
-        );
-        // Balanced parens stay part of the URL.
-        assert_eq!(
-            autolink("https://x.y/a_(b)"),
-            "<a href=\"https://x.y/a_(b)\">https://x.y/a_(b)</a>"
-        );
+        // Arrange: (text, expected markup) pairs.
+        let cases = [
+            (
+                "go to https://x.y.",
+                "go to <a href=\"https://x.y\">https://x.y</a>.",
+            ),
+            (
+                "(see https://x.y)",
+                "(see <a href=\"https://x.y\">https://x.y</a>)",
+            ),
+            // Balanced parens stay part of the URL.
+            (
+                "https://x.y/a_(b)",
+                "<a href=\"https://x.y/a_(b)\">https://x.y/a_(b)</a>",
+            ),
+        ];
+
+        for (text, expected) in cases {
+            // Act
+            let markup = autolink(text);
+
+            // Assert
+            assert_eq!(markup, expected, "{text}");
+        }
     }
 
     #[test]
     fn autolink_ignores_non_web_and_glued_text() {
-        assert_eq!(autolink("ftp://x.y file:///tmp"), "ftp://x.y file:///tmp");
-        assert_eq!(autolink("xhttps://x.y"), "xhttps://x.y");
-        assert_eq!(autolink("no urls here"), "no urls here");
+        // Arrange: texts that must pass through unchanged.
+        let texts = ["ftp://x.y file:///tmp", "xhttps://x.y", "no urls here"];
+
+        for text in texts {
+            // Act
+            let markup = autolink(text);
+
+            // Assert
+            assert_eq!(markup, text);
+        }
     }
 
     #[test]
     fn code_spans_are_not_linkified() {
+        // Arrange
+        let source = "`https://x.y` and https://x.y";
+
+        // Act
+        let markup = para(source);
+
+        // Assert
         assert_eq!(
-            para("`https://x.y` and https://x.y"),
+            markup,
             "<tt>https://x.y</tt> and <a href=\"https://x.y\">https://x.y</a>"
         );
     }
 
     #[test]
     fn code_spans_that_are_exactly_one_existing_path_become_links() {
+        // Arrange
         let tree = SessionTree::new();
         let href = tree.foo_href();
+
         for code in ["src/foo.rs", "src/foo.rs:42", "src/foo.rs::main"] {
+            // Act
+            let markup = para(&format!("`{code}`"));
+
+            // Assert
             assert_eq!(
-                para(&format!("`{code}`")),
+                markup,
                 format!("<tt><a href=\"hsv-file:{href}\">{code}</a></tt>")
             );
         }
-        // Missing paths and mixed content stay plain code.
-        assert_eq!(code_span("src/missing.rs"), "src/missing.rs");
-        assert_eq!(code_span("cat src/foo.rs"), "cat src/foo.rs");
+
+        // Act: missing paths and mixed content stay plain code.
+        let missing = code_span("src/missing.rs");
+        let mixed = code_span("cat src/foo.rs");
+
+        // Assert
+        assert_eq!(missing, "src/missing.rs");
+        assert_eq!(mixed, "cat src/foo.rs");
     }
 
     #[test]
     fn autolink_links_existing_paths_and_keeps_missing_ones_plain() {
+        // Arrange
         let tree = SessionTree::new();
         let href = tree.foo_href();
+
+        // Act
+        let linked = autolink("fixed src/foo.rs:42 today");
+        let missing = autolink("src/missing.rs stays plain");
+        // URLs win over path-looking tails.
+        let url_wins = autolink("https://x.y/src/foo.rs");
+
+        // Assert
         assert_eq!(
-            autolink("fixed src/foo.rs:42 today"),
+            linked,
             format!("fixed <a href=\"hsv-file:{href}\">src/foo.rs:42</a> today")
         );
+        assert_eq!(missing, "src/missing.rs stays plain");
         assert_eq!(
-            autolink("src/missing.rs stays plain"),
-            "src/missing.rs stays plain"
-        );
-        // URLs win over path-looking tails.
-        assert_eq!(
-            autolink("https://x.y/src/foo.rs"),
+            url_wins,
             "<a href=\"https://x.y/src/foo.rs\">https://x.y/src/foo.rs</a>"
         );
     }
 
     #[test]
     fn urls_and_paths_coexist_left_to_right() {
+        // Arrange
         let tree = SessionTree::new();
         let href = tree.foo_href();
+
+        // Act
+        let markup = autolink("see https://x.y/a and src/foo.rs done");
+
+        // Assert
         assert_eq!(
-            autolink("see https://x.y/a and src/foo.rs done"),
+            markup,
             format!(
                 "see <a href=\"https://x.y/a\">https://x.y/a</a> and \
                  <a href=\"hsv-file:{href}\">src/foo.rs</a> done"
@@ -544,9 +627,13 @@ mod tests {
 
     #[test]
     fn non_web_links_render_as_plain_text() {
-        assert_eq!(
-            para("[click](javascript:alert(1)) [ok](https://x.y)"),
-            "click <a href=\"https://x.y\">ok</a>"
-        );
+        // Arrange
+        let source = "[click](javascript:alert(1)) [ok](https://x.y)";
+
+        // Act
+        let markup = para(source);
+
+        // Assert
+        assert_eq!(markup, "click <a href=\"https://x.y\">ok</a>");
     }
 }

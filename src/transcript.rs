@@ -222,6 +222,7 @@ mod tests {
 
     #[test]
     fn consecutive_calls_fold_into_one_run_until_prose_breaks_it() {
+        // Arrange
         let events = [
             call("a", "read", 0),
             result("a", "file", false, 0),
@@ -233,7 +234,11 @@ mod tests {
             },
             call("c", "edit", 0),
         ];
+
+        // Act
         let items = items(&events);
+
+        // Assert
         assert!(matches!(&items[0], Item::Run(r) if r.calls.len() == 2));
         assert!(matches!(&items[1], Item::Text { .. }));
         assert!(matches!(&items[2], Item::Run(r) if r.calls.len() == 1));
@@ -241,13 +246,18 @@ mod tests {
 
     #[test]
     fn results_pair_by_id_and_measure_duration() {
+        // Arrange
         let events = [
             call("a", "bash", 100),
             call("b", "read", 200),
             result("b", "text", false, 900),
             result("a", "boom", true, 500),
         ];
+
+        // Act
         let run = one_run(&events);
+
+        // Assert
         assert_eq!(run.calls[0].output, "boom");
         assert!(run.calls[0].is_error);
         assert_eq!(run.calls[0].duration_ms, Some(400));
@@ -257,24 +267,36 @@ mod tests {
 
     #[test]
     fn missing_ids_fall_back_to_the_oldest_unanswered_call() {
+        // Arrange
         let events = [
             call("", "bash", 0),
             call("", "read", 0),
             result("", "first", false, 0),
         ];
+
+        // Act
         let run = one_run(&events);
+
+        // Assert
         assert_eq!(run.calls[0].output, "first");
         assert!(run.calls[1].output.is_empty());
     }
 
     #[test]
     fn summaries_count_failures_and_skip_unknown_durations() {
+        // Arrange
         let events = [call("a", "bash", 0), result("a", "x", true, 0)];
-        assert_eq!(one_run(&events).summary(), "Ran 1 tool · 1 failed");
+
+        // Act
+        let summary = one_run(&events).summary();
+
+        // Assert
+        assert_eq!(summary, "Ran 1 tool · 1 failed");
     }
 
     #[test]
     fn tool_names_are_distinct_and_sorted() {
+        // Arrange
         let events = [
             call("a", "read", 0),
             call("b", "bash", 0),
@@ -285,26 +307,37 @@ mod tests {
             },
             call("d", "edit", 0),
         ];
-        assert_eq!(tool_names(&items(&events)), ["bash", "edit", "read"]);
+
+        // Act
+        let names = tool_names(&items(&events));
+
+        // Assert
+        assert_eq!(names, ["bash", "edit", "read"]);
     }
 
     #[test]
     fn long_output_is_previewed_with_a_hidden_line_count() {
+        // Arrange
         let long = (1..=30)
             .map(|n| format!("line {n}"))
             .collect::<Vec<_>>()
             .join("\n");
+
+        // Act
         let (preview, hidden) = output_preview(&long);
+        let (whole, whole_hidden) = output_preview("short");
+
+        // Assert
         assert_eq!(hidden, 30 - OUTPUT_PREVIEW_LINES);
         assert!(preview.starts_with("line 1\n"));
         assert!(preview.ends_with("line 12"));
-        let (whole, hidden) = output_preview("short");
-        assert_eq!((whole.as_str(), hidden), ("short", 0));
+        assert_eq!((whole.as_str(), whole_hidden), ("short", 0));
     }
 
     #[test]
     fn durations_read_like_a_stopwatch() {
-        for (ms, expected) in [
+        // Arrange: (milliseconds, expected label) pairs.
+        let cases = [
             (0, "0ms"),
             (800, "800ms"),
             (999, "999ms"),
@@ -314,21 +347,36 @@ mod tests {
             (60_000, "1m 00s"),
             (125_000, "2m 05s"),
             (3_600_000, "60m 00s"),
-        ] {
-            assert_eq!(human_ms(ms), expected, "{ms}");
+        ];
+
+        for (ms, expected) in cases {
+            // Act
+            let label = human_ms(ms);
+
+            // Assert
+            assert_eq!(label, expected, "{ms}");
         }
     }
 
     #[test]
     fn empty_events_and_orphan_results_produce_nothing() {
-        assert!(items(&[]).is_empty());
-        // A result with no call anywhere is silently dropped.
-        assert!(items(&[result("ghost", "out", false, 5)]).is_empty());
-        assert!(tool_names(&[]).is_empty());
+        // Arrange: a result with no call anywhere is silently dropped.
+        let orphan = [result("ghost", "out", false, 5)];
+
+        // Act
+        let empty = items(&[]);
+        let orphans = items(&orphan);
+        let names = tool_names(&[]);
+
+        // Assert
+        assert!(empty.is_empty());
+        assert!(orphans.is_empty());
+        assert!(names.is_empty());
     }
 
     #[test]
     fn prompts_thinking_and_text_pass_through_unchanged() {
+        // Arrange
         let events = [
             Event::Prompt {
                 text: "hi".into(),
@@ -340,7 +388,17 @@ mod tests {
                 final_answer: true,
             },
         ];
+
+        // Act
         let grouped = items(&events);
+        // Thinking breaks a run just like prose does.
+        let split = items(&[
+            call("a", "bash", 0),
+            events[1].clone(),
+            call("b", "read", 0),
+        ]);
+
+        // Assert
         assert!(matches!(&grouped[0], Item::Prompt { text, images: 2 } if text == "hi"));
         assert!(matches!(&grouped[1], Item::Thinking { text } if text == "hmm"));
         assert!(matches!(
@@ -350,17 +408,12 @@ mod tests {
                 ..
             }
         ));
-        // Thinking breaks a run just like prose does.
-        let split = items(&[
-            call("a", "bash", 0),
-            events[1].clone(),
-            call("b", "read", 0),
-        ]);
         assert_eq!(split.len(), 3);
     }
 
     #[test]
     fn results_attach_across_runs_and_never_reattach() {
+        // Arrange
         let events = [
             call("a", "bash", 0),
             Event::Text {
@@ -371,7 +424,11 @@ mod tests {
             result("a", "late", false, 0), // matches into the earlier run
             result("a", "dup", true, 0),   // already answered: falls to b
         ];
+
+        // Act
         let items = items(&events);
+
+        // Assert
         let Item::Run(first) = &items[0] else {
             panic!()
         };
@@ -386,47 +443,64 @@ mod tests {
 
     #[test]
     fn durations_need_positive_ordered_timestamps() {
-        for (call_ts, result_ts, expected) in [
+        // Arrange: (call ts, result ts, expected duration) triples.
+        let cases = [
             (100, 500, Some(400)),
             (100, 100, Some(0)), // same instant is measurable
             (0, 500, None),      // call has no timestamp
             (100, 0, None),      // result has no timestamp
             (500, 100, None),    // clock went backwards
-        ] {
+        ];
+
+        for (call_ts, result_ts, expected) in cases {
+            // Act
             let run = one_run(&[
                 call("a", "bash", call_ts),
                 result("a", "x", false, result_ts),
             ]);
+
+            // Assert
             assert_eq!(run.calls[0].duration_ms, expected, "{call_ts}→{result_ts}");
         }
     }
 
     #[test]
     fn run_duration_sums_only_measured_calls() {
-        // One measured, one unmeasured: total counts just the measured one.
+        // Arrange & Act: one measured, one unmeasured call; the total
+        // counts just the measured one.
         let run = one_run(&[
             call("a", "bash", 10),
             call("b", "read", 0),
             result("a", "x", false, 40),
             result("b", "y", false, 90),
         ]);
-        assert_eq!(run.duration_ms(), Some(30));
         // No measurements at all: no duration in the summary.
-        let run = one_run(&[call("c", "bash", 0)]);
-        assert_eq!(run.duration_ms(), None);
-        assert_eq!(run.summary(), "Ran 1 tool");
-        assert_eq!(run.failures(), 0);
+        let unmeasured = one_run(&[call("c", "bash", 0)]);
+
+        // Assert
+        assert_eq!(run.duration_ms(), Some(30));
+        assert_eq!(unmeasured.duration_ms(), None);
+        assert_eq!(unmeasured.summary(), "Ran 1 tool");
+        assert_eq!(unmeasured.failures(), 0);
     }
 
     #[test]
     fn preview_boundary_is_exactly_the_preview_length() {
+        // Arrange
         let exact = (1..=OUTPUT_PREVIEW_LINES)
             .map(|n| n.to_string())
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(output_preview(&exact), (exact.clone(), 0));
         let over = format!("{exact}\none more");
-        assert_eq!(output_preview(&over), (exact, 1));
-        assert_eq!(output_preview(""), (String::new(), 0));
+
+        // Act
+        let at_limit = output_preview(&exact);
+        let past_limit = output_preview(&over);
+        let empty = output_preview("");
+
+        // Assert
+        assert_eq!(at_limit, (exact.clone(), 0));
+        assert_eq!(past_limit, (exact, 1));
+        assert_eq!(empty, (String::new(), 0));
     }
 }
