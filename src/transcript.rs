@@ -29,15 +29,10 @@ impl Run {
 
     /// Total measured wall time, if any call had a measurable duration.
     pub fn duration_ms(&self) -> Option<i64> {
-        let mut total = 0i64;
-        let mut any = false;
-        for call in &self.calls {
-            if let Some(ms) = call.duration_ms {
-                total += ms;
-                any = true;
-            }
-        }
-        any.then_some(total)
+        self.calls
+            .iter()
+            .filter_map(|c| c.duration_ms)
+            .reduce(|a, b| a + b)
     }
 
     /// The one-line fold label: "Ran 5 tools · 2 failed · 40s".
