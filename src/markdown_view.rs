@@ -758,8 +758,9 @@ mod widget_tests {
                 }
                 out
             };
+            let mut dump = String::new();
             for (i, w) in kids.iter().enumerate() {
-                eprintln!("child {i}: {}", w.type_().name());
+                dump.push_str(&format!("child {i}: {}\n", w.type_().name()));
             }
 
             // Assert by role, not position: markdown parser versions may
@@ -781,7 +782,7 @@ mod widget_tests {
             let table = kids
                 .iter()
                 .find_map(|w| w.clone().downcast::<gtk::Grid>().ok())
-                .expect("a table grid");
+                .unwrap_or_else(|| panic!("no table grid:\n{dump}"));
             assert!(table.has_css_class("md-table"));
             let cells = labels(&table.upcast());
             assert!(cells[0].has_css_class("heading"));
@@ -793,13 +794,13 @@ mod widget_tests {
             let code = kids
                 .iter()
                 .find_map(|w| w.clone().downcast::<gtk::ScrolledWindow>().ok())
-                .expect("a code frame");
+                .unwrap_or_else(|| panic!("no code frame:\n{dump}"));
             assert!(code.has_css_class("md-code-frame"));
             let code_label = code.child().unwrap().downcast::<gtk::Label>().unwrap();
-            assert_eq!(code_label.label(), "fn main() {}");
-            assert!(kids.iter().any(|w| w.is::<gtk::Separator>()));
+            assert_eq!(code_label.label(), "fn main() {}", "{dump}");
+            assert!(kids.iter().any(|w| w.is::<gtk::Separator>()), "{dump}");
             // Raw HTML renders no widgets of its own.
-            assert!(!texts.iter().any(|t| t.contains("raw html")));
+            assert!(!texts.iter().any(|t| t.contains("raw html")), "{dump}");
         });
     }
 
