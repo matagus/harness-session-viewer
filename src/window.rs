@@ -1117,10 +1117,13 @@ mod tests {
             eprintln!("skipped: GTK init needs the main thread on macOS");
             return;
         }
+        if gtk::init().is_err() {
+            eprintln!("skipped: no display available (headless runner)");
+            return;
+        }
         // Arrange
         let _guard = env_guard();
         let _home = EnvVar::set("HOME", "/Users/me");
-        gtk::init().expect("a display for widget tests");
         let items: Vec<String> = ["All projects", "/Users/me/Projects/app"]
             .iter()
             .map(|s| s.to_string())
