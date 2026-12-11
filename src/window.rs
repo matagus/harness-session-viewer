@@ -1204,12 +1204,44 @@ mod ui_tests {
         }
         pump();
         f.ui.state.borrow_mut().filters = Filters::default();
+        // A delete scenario may have removed the plain session; put it back.
+        let plain_path = f.dir.path().join("other/plain.jsonl");
+        if !plain_path.exists() {
+            std::fs::write(
+                &plain_path,
+                format!(
+                    "{}{}",
+                    header("2025-01-01T09:00:00Z", "/elsewhere"),
+                    msg("user", "hello world")
+                ),
+            )
+            .unwrap();
+        }
         let all = sessions::scan(f.dir.path());
         {
             let mut state = f.ui.state.borrow_mut();
             state.all = all;
             state.current = None;
             state.shown.clear();
+        }
+        // Indices may shift when the plain session is restored.
+        let rich =
+            f.ui.state
+                .borrow()
+                .all
+                .iter()
+                .position(|s| s.title == "fix the bug");
+        let plain =
+            f.ui.state
+                .borrow()
+                .all
+                .iter()
+                .position(|s| s.title == "hello world");
+        if let (Some(r), Some(p)) = (rich, plain) {
+            // Fixture indices are immutable; verify they still match and
+            // otherwise keep using the stored ones (scan order is stable:
+            // newest first, so rich=0 plain=1 whenever both exist).
+            debug_assert_eq!((r, p), (f.rich, f.plain));
         }
         f.ui.sidebar_toggle.set_active(true);
         set_query(f, "");
@@ -1445,7 +1477,13 @@ mod ui_tests {
 
         // Assert: prompt heading with image count, thinking fold, one run
         // fold with three call folds, pinned error rows, final answer.
+        f.ui.state.borrow_mut().filters.thinking = true;
+        f.ui.state.borrow_mut().filters.tools = true;
+        f.ui.render_reader();
         assert_rich_transcript(f);
+        f.ui.state.borrow_mut().filters.thinking = false;
+        f.ui.state.borrow_mut().filters.tools = false;
+        f.ui.render_reader();
 
         // Assert: the jump list holds the prompt and scrolls to it.
         assert_eq!(f.ui.jump_targets.borrow().len(), 1);
@@ -1593,9 +1631,10 @@ mod ui_tests {
                 .any(|l| l.contains("no conversation yet"))
         );
 
-        // Act: everything off leaves the empty notice.
+        // Act: everything off hides prompts, narration, tools and thinking;
+        // final answers always show, so use the plain session (no answer).
         reset_filters(f);
-        f.ui.show_session(f.rich);
+        f.ui.show_session(f.plain);
         for button in &f.ui.chip_buttons {
             button.set_active(false);
         }
