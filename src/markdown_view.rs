@@ -776,18 +776,27 @@ mod widget_tests {
             // split raw HTML differently, so find each widget by kind.
             let all = labels(&container.clone().upcast());
             let texts: Vec<String> = all.iter().map(|l| l.label().to_string()).collect();
-            eprintln!("labels: {texts:?}");
+            dump.push_str(&format!("labels: {texts:?}\n"));
+            dbg(&dump);
             assert!(
                 all.iter()
-                    .any(|l| l.label() == "Title" && l.has_css_class("title-1"))
+                    .any(|l| l.label() == "Title" && l.has_css_class("title-1")),
+                "{dump}"
             );
-            assert!(texts.iter().any(|t| t == "plain <b>bold</b> text"));
-            assert!(kids.iter().any(|w| w.has_css_class("md-quote")));
+            assert!(
+                texts.iter().any(|t| t == "plain <b>bold</b> text"),
+                "{dump}"
+            );
+            assert!(kids.iter().any(|w| w.has_css_class("md-quote")), "{dump}");
             assert_eq!(
                 kids.iter().filter(|w| w.has_css_class("md-list")).count(),
-                2
+                2,
+                "{dump}"
             );
-            assert!(texts.iter().any(|t| t == "3.") && texts.iter().any(|t| t == "4."));
+            assert!(
+                texts.iter().any(|t| t == "3.") && texts.iter().any(|t| t == "4."),
+                "{dump}"
+            );
             let table = kids
                 .iter()
                 .find_map(|w| w.clone().downcast::<gtk::Grid>().ok())
