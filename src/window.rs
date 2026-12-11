@@ -1165,10 +1165,13 @@ mod ui_tests {
                 .and_then(|mut f| f.write_all(format!("{msg}\n").as_bytes()));
         }
         dbg(&format!(
-            "scenario start: all={} shown={:?} current={:?}",
+            "scenario start: all={} shown={:?} current={:?} query={:?} sel={} filters={:?}",
             fix.ui.state.borrow().all.len(),
             fix.ui.state.borrow().shown,
             fix.ui.state.borrow().current,
+            fix.ui.search.text(),
+            fix.ui.project_filter.selected(),
+            fix.ui.state.borrow().filters,
         ));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(fix)));
         if let Err(payload) = &result {
@@ -1187,14 +1190,21 @@ mod ui_tests {
 
     /// Re-scans the fixture's session files and resets the reader state.
     fn restore_store(f: &Fixture) {
+        if let Some(dialog) = f.shell.window.visible_dialog() {
+            dialog.force_close();
+        }
+        pump();
         let all = sessions::scan(f.dir.path());
-        let mut state = f.ui.state.borrow_mut();
-        state.all = all;
-        state.current = None;
-        state.shown.clear();
-        drop(state);
+        {
+            let mut state = f.ui.state.borrow_mut();
+            state.all = all;
+            state.current = None;
+            state.shown.clear();
+        }
+        f.ui.sidebar_toggle.set_active(true);
         f.ui.search.set_text("");
         f.ui.project_filter.set_selected(0);
+        f.ui.refresh_list();
     }
 
     fn build_fixture() -> Option<Fixture> {
@@ -1291,8 +1301,10 @@ mod ui_tests {
             .collect()
     }
 
-    /// Resets filters to defaults through the chips themselves.
+    /// Resets filters to defaults through the chips themselves. Clearing
+    /// hidden tools first keeps the checkbox handlers from re-adding any.
     fn reset_filters(f: &Fixture) {
+        f.ui.state.borrow_mut().filters.hidden_tools.clear();
         for (button, active) in f.ui.chip_buttons.iter().zip([true, true, false, false]) {
             button.set_active(active);
         }
@@ -1304,7 +1316,6 @@ mod ui_tests {
             }
             child = c.next_sibling();
         }
-        f.ui.state.borrow_mut().filters.hidden_tools.clear();
     }
 
     fn select_row(f: &Fixture, position: i32) {
@@ -1322,6 +1333,7 @@ mod ui_tests {
         // Arrange: both sessions listed, no query.
         f.ui.search.set_text("");
         f.ui.project_filter.set_selected(0);
+        f.ui.refresh_list();
         assert_eq!(f.ui.state.borrow().shown.len(), 2);
 
         // Act & Assert: search narrows to the matching conversation.
