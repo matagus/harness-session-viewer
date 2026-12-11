@@ -22,17 +22,16 @@ pub struct Accessibility {
 /// platforms keep the defaults and rely on libadwaita's own handling
 /// (the settings portal on Linux).
 pub fn query() -> Accessibility {
-    #[cfg(target_os = "macos")]
-    {
-        Accessibility {
-            reduce_motion: macos::universal_access("reduceMotion"),
-            increase_contrast: macos::universal_access("increaseContrast"),
-        }
+    Accessibility {
+        reduce_motion: read_bool("reduceMotion"),
+        increase_contrast: read_bool("increaseContrast"),
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Accessibility::default()
-    }
+}
+
+/// Reads one universal-access boolean. Only macOS has the domain; other
+/// platforms report the preference as off.
+fn read_bool(key: &str) -> bool {
+    cfg!(target_os = "macos") && macos::universal_access(key)
 }
 
 /// Applies the preferences to the running app:
@@ -75,22 +74,33 @@ pub fn follow(window: &impl IsA<gtk4::Widget>) {
 
 /// macOS universal-access preferences, read with `defaults` and observed
 /// with a tiny KVO helper compiled from `src/macos_accessibility.m`.
-#[cfg(target_os = "macos")]
 mod macos {
-    use gtk4::prelude::*;
     use std::process::Command;
 
     /// Reads one boolean from the universal-access domain. Missing keys
     /// mean the preference is off; failures stay silent (best-effort).
     pub fn universal_access(key: &str) -> bool {
-        Command::new("defaults")
-            .args(["read", "com.apple.universalaccess", key])
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .is_some_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "1")
+        parse_bool(defaults_read(key).as_deref())
     }
 
+    /// The raw `defaults` output, or None when the key/domain is missing.
+    fn defaults_read(key: &str) -> Option<String> {
+        let out = Command::new("defaults")
+            .args(["read", "com.apple.universalaccess", key])
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// `defaults` prints booleans as 1/0 (or true/false); anything else,
+    /// including a missing value, means the preference is off.
+    pub(super) fn parse_bool(value: Option<&str>) -> bool {
+        matches!(value, Some("1" | "true"))
+    }
+
+    #[cfg(target_os = "macos")]
     unsafe extern "C" {
         /// Installs KVO observers on the shared NSUserDefaultsController;
         /// `callback` runs on the main thread whenever either value changes.
@@ -103,7 +113,9 @@ mod macos {
     /// Bridges the KVO callback (main thread = GTK thread) back to the
     /// window. A strong ref is boxed into the callback data; the observer
     /// lives for the process, like the app's single window.
-    pub fn observe(window: &impl IsA<gtk4::Widget>) {
+    #[cfg(target_os = "macos")]
+    pub fn observe(window: &impl gtk4::prelude::IsA<gtk4::Widget>) {
+        use gtk4::prelude::*;
         let window: gtk4::Widget = window.clone().upcast();
         let data = Box::into_raw(Box::new(window)).cast::<std::ffi::c_void>();
         // SAFETY: `data` is a leaked Box holding a GObject reference; the
@@ -112,6 +124,7 @@ mod macos {
         unsafe { hsv_observe_accessibility(on_change, data) };
     }
 
+    #[cfg(target_os = "macos")]
     extern "C" fn on_change(data: *mut std::ffi::c_void) {
         // SAFETY: see `observe`; the box is never dropped, just borrowed.
         let window = unsafe { &*data.cast::<gtk4::Widget>() };
@@ -133,14 +146,39 @@ mod tests {
         assert!(!prefs.increase_contrast);
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
-    fn other_platforms_leave_the_preferences_to_libadwaita() {
+    fn defaults_output_parses_as_booleans() {
+        // Arrange: what `defaults read` prints for on, off and missing.
+        // Act & Assert
+        assert!(macos::parse_bool(Some("1")));
+        assert!(macos::parse_bool(Some("true")));
+        assert!(!macos::parse_bool(Some("0")));
+        assert!(!macos::parse_bool(Some("false")));
+        assert!(!macos::parse_bool(None));
+    }
+
+    #[test]
+    fn missing_keys_read_as_off() {
+        // Arrange & Act: a key that cannot exist in the domain.
+        let value = macos::universal_access("hsvNoSuchPreference");
+
+        // Assert: missing keys (and non-macOS platforms) mean off.
+        assert!(!value);
+    }
+
+    #[test]
+    fn query_matches_the_os_preferences() {
         // Arrange & Act
         let prefs = query();
 
-        // Assert: no OS query happens off macOS.
-        assert_eq!(prefs, Accessibility::default());
+        // Assert: off macOS nothing is queried; on macOS the query agrees
+        // with reading the same keys directly.
+        let expected = Accessibility {
+            reduce_motion: cfg!(target_os = "macos") && macos::universal_access("reduceMotion"),
+            increase_contrast: cfg!(target_os = "macos")
+                && macos::universal_access("increaseContrast"),
+        };
+        assert_eq!(prefs, expected);
     }
 
     /// Widget-level checks run on Linux CI under Xvfb; macOS worker
