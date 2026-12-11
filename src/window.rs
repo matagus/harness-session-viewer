@@ -142,10 +142,9 @@ fn build_sidebar(
         .hexpand(true)
         .build();
     let mut items = vec!["All projects".to_string()];
-    items.extend(projects.iter().cloned());
+    items.extend(projects.iter().map(|p| sessions::tilde_path(p)));
 
-    let project_filter =
-        gtk::DropDown::from_strings(&items.iter().map(String::as_str).collect::<Vec<_>>());
+    let project_filter = project_dropdown(&items);
     let controls = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -201,6 +200,49 @@ fn build_sidebar(
         list,
         jumps,
     )
+}
+
+/// The project filter dropdown. Labels show `~` for the home directory
+/// and ellipsize at the start, so a path too long for the sidebar keeps
+/// its distinctive tail (the project name) visible.
+fn project_dropdown(items: &[String]) -> gtk::DropDown {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        item.downcast_ref::<gtk::ListItem>()
+            .expect("a GtkListItem")
+            .set_child(Some(&project_label()));
+    });
+    factory.connect_bind(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("a GtkListItem");
+        let text = item
+            .item()
+            .and_then(|o| o.downcast::<gtk::StringObject>().ok())
+            .map(|s| s.string())
+            .unwrap_or_default();
+        let label = item.child().and_downcast::<gtk::Label>().expect("a label");
+        label.set_label(&text);
+        // Full path on hover, since the visible label may be trimmed.
+        label.set_tooltip_text(Some(&text));
+    });
+    let dropdown = gtk::DropDown::new(
+        Some(gtk::StringList::new(
+            &items.iter().map(String::as_str).collect::<Vec<_>>(),
+        )),
+        None::<gtk::Expression>,
+    );
+    // One factory for both the button and the popup rows.
+    dropdown.set_factory(Some(&factory));
+    dropdown.set_list_factory(Some(&factory));
+    dropdown
+}
+
+/// One dropdown row label: start-ellipsized so an over-wide path loses
+/// its left edge, not the project name at the tail.
+fn project_label() -> gtk::Label {
+    gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::Start)
+        .build()
 }
 
 fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
@@ -1043,5 +1085,64 @@ fn connect_signals_rest(ui: &Rc<Ui>) {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::{EnvVar, env_guard};
+
+    /// True when this thread may initialise GTK: anywhere but macOS,
+    /// which only allows it on the process main thread — and `cargo test`
+    /// runs every test on a spawned thread.
+    fn gtk_init_allowed_here() -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            #[link(name = "System")]
+            unsafe extern "C" {
+                fn pthread_main_np() -> std::ffi::c_int;
+            }
+            unsafe { pthread_main_np() == 1 }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            true
+        }
+    }
+
+    #[test]
+    fn project_dropdown_shows_tilde_paths_and_trims_the_left() {
+        if !gtk_init_allowed_here() {
+            eprintln!("skipped: GTK init needs the main thread on macOS");
+            return;
+        }
+        if gtk::init().is_err() {
+            eprintln!("skipped: no display available (headless runner)");
+            return;
+        }
+        // Arrange
+        let _guard = env_guard();
+        let _home = EnvVar::set("HOME", "/Users/me");
+        let items: Vec<String> = ["All projects", "/Users/me/Projects/app"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let display_items: Vec<String> = items.iter().map(|p| sessions::tilde_path(p)).collect();
+
+        // Act
+        let dropdown = project_dropdown(&display_items);
+
+        // Assert: the model keeps the tilde-shortened labels.
+        let model = dropdown
+            .model()
+            .and_downcast::<gtk::StringList>()
+            .expect("a StringList");
+        assert_eq!(model.n_items(), 2);
+        assert_eq!(model.string(1).as_deref(), Some("~/Projects/app"));
+
+        // Assert: row labels ellipsize at the start, keeping the tail.
+        let label = project_label();
+        assert_eq!(label.ellipsize(), gtk::pango::EllipsizeMode::Start);
     }
 }
