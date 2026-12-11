@@ -1202,7 +1202,7 @@ mod ui_tests {
             state.shown.clear();
         }
         f.ui.sidebar_toggle.set_active(true);
-        f.ui.search.set_text("");
+        set_query(f, "");
         f.ui.project_filter.set_selected(0);
         f.ui.refresh_list();
     }
@@ -1318,6 +1318,13 @@ mod ui_tests {
         }
     }
 
+    /// Sets the query and forces the search-changed handler: GTK can
+    /// coalesce property notifications when the main loop is not running.
+    fn set_query(f: &Fixture, text: &str) {
+        f.ui.search.set_text(text);
+        f.ui.search.emit_by_name::<()>("search-changed", &[]);
+    }
+
     fn select_row(f: &Fixture, position: i32) {
         let row = f.ui.list.row_at_index(position).expect("a row");
         f.ui.list.select_row(Some(&row));
@@ -1331,31 +1338,31 @@ mod ui_tests {
     fn sidebar_search_and_project_filter_narrow_the_list_inner(f: &Fixture) {
         reset_filters(f);
         // Arrange: both sessions listed, no query.
-        f.ui.search.set_text("");
+        set_query(f, "");
         f.ui.project_filter.set_selected(0);
         f.ui.refresh_list();
         assert_eq!(f.ui.state.borrow().shown.len(), 2);
 
         // Act & Assert: search narrows to the matching conversation.
-        f.ui.search.set_text("hello");
+        set_query(f, "hello");
         assert_eq!(f.ui.state.borrow().shown, vec![f.plain]);
         assert!(f.ui.list.row_at_index(1).is_none());
 
         // Act & Assert: the project filter narrows independently.
-        f.ui.search.set_text("");
+        set_query(f, "");
         let rich_cwd = f.ui.state.borrow().all[f.rich].cwd.clone();
         let index = f.ui.projects.iter().position(|p| p == &rich_cwd).unwrap() as u32 + 1;
         f.ui.project_filter.set_selected(index);
         assert_eq!(f.ui.state.borrow().shown, vec![f.rich]);
 
         // Act & Assert: query plus project can empty the list entirely.
-        f.ui.search.set_text("nothing matches this");
+        set_query(f, "nothing matches this");
         assert!(f.ui.state.borrow().shown.is_empty());
         assert_eq!(
             f.ui.content_stack.visible_child_name().as_deref(),
             Some("empty")
         );
-        f.ui.search.set_text("");
+        set_query(f, "");
         f.ui.project_filter.set_selected(0);
     }
 
@@ -1366,8 +1373,9 @@ mod ui_tests {
 
     fn selecting_a_session_renders_the_transcript_and_jumps_inner(f: &Fixture) {
         reset_filters(f);
-        f.ui.search.set_text("");
+        set_query(f, "");
         f.ui.project_filter.set_selected(0);
+        f.ui.refresh_list();
 
         // Act: pick the rich session from the sidebar.
         let position =
@@ -1555,6 +1563,7 @@ mod ui_tests {
         reset_filters(f);
         f.ui.chip_buttons[2].set_active(true);
         f.ui.show_session(f.rich);
+        f.ui.render_reader();
 
         // Arrange: the failed bash call previews 12 of its 20 lines.
         let more = descendants(&f.ui.reader.clone().upcast())
@@ -1618,8 +1627,9 @@ mod ui_tests {
 
     fn delete_cancel_keeps_the_session_and_confirm_removes_it_inner(f: &Fixture) {
         reset_filters(f);
-        f.ui.search.set_text("");
+        set_query(f, "");
         f.ui.project_filter.set_selected(0);
+        f.ui.refresh_list();
         let path = f.ui.state.borrow().all[f.plain].path.clone();
         f.ui.show_session(f.plain);
 
