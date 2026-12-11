@@ -1097,13 +1097,16 @@ mod tests {
     /// which only allows it on the process main thread — and `cargo test`
     /// runs every test on a spawned thread.
     fn gtk_init_allowed_here() -> bool {
-        if cfg!(target_os = "macos") {
+        #[cfg(target_os = "macos")]
+        {
             #[link(name = "System")]
             unsafe extern "C" {
                 fn pthread_main_np() -> std::ffi::c_int;
             }
             unsafe { pthread_main_np() == 1 }
-        } else {
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
             true
         }
     }
