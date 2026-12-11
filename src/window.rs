@@ -64,7 +64,9 @@ struct State {
 
 /// The widgets we touch after construction.
 struct Ui {
-    split: adw::OverlaySplitView,
+    split: gtk::Paned,
+    sidebar_toggle: gtk::ToggleButton,
+    sidebar_show: gtk::Button,
     state: RefCell<State>,
     list: gtk::ListBox,
     reader: gtk::Box,
@@ -120,6 +122,7 @@ fn build_sidebar(
     projects: &[String],
 ) -> (
     adw::ToolbarView,
+    gtk::ToggleButton,
     gtk::SearchEntry,
     gtk::DropDown,
     gtk::ListBox,
@@ -171,15 +174,30 @@ fn build_sidebar(
         .visible(false)
         .build();
     sidebar_box.append(&jump_scroll);
+    // The collapse toggle lives beside the sidebar it controls.
+    let sidebar_toggle = gtk::ToggleButton::builder()
+        .icon_name("go-previous-symbolic")
+        .tooltip_text("Hide the session list (F9)")
+        .active(true)
+        .build();
     let sidebar_header = adw::HeaderBar::new();
+    sidebar_header.pack_end(&sidebar_toggle);
     let sidebar_toolbar = adw::ToolbarView::new();
     sidebar_toolbar.add_top_bar(&sidebar_header);
     sidebar_toolbar.set_content(Some(&sidebar_box));
-    (sidebar_toolbar, search, project_filter, list, jumps)
+    (
+        sidebar_toolbar,
+        sidebar_toggle,
+        search,
+        project_filter,
+        list,
+        jumps,
+    )
 }
 
 fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
-    let (sidebar_toolbar, search, project_filter, list, jumps) = build_sidebar(&projects);
+    let (sidebar_toolbar, sidebar_toggle, search, project_filter, list, jumps) =
+        build_sidebar(&projects);
 
     // Reader: transcript items stacked in a scrollable column.
     let reader = gtk::Box::builder()
@@ -209,6 +227,14 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
     let content_header = adw::HeaderBar::new();
     content_header.set_title_widget(Some(&title));
 
+    // Reveals the sidebar again once hidden; sits where the sidebar was.
+    let sidebar_show = gtk::Button::builder()
+        .icon_name("go-next-symbolic")
+        .tooltip_text("Show the session list (F9)")
+        .visible(false)
+        .build();
+    content_header.pack_start(&sidebar_show);
+
     // Per-session actions, at the far right of the header.
     let delete_item = gio::MenuItem::new(Some("Delete session…"), Some("session.delete"));
     let menu = gio::Menu::new();
@@ -229,17 +255,21 @@ fn build_ui(all: Vec<sessions::Session>, projects: Vec<String>) -> Ui {
     content_toolbar.add_top_bar(&chips);
     content_toolbar.set_content(Some(&content_stack));
 
-    let split = adw::OverlaySplitView::builder()
-        .sidebar(&sidebar_toolbar)
-        .content(&content_toolbar)
-        .min_sidebar_width(260.0)
-        .max_sidebar_width(380.0)
-        .sidebar_width_fraction(0.3)
+    // A paned gives a draggable divider. Both children may shrink so the
+    // toggle can hide the sidebar; dragging is clamped in connect_signals.
+    let split = gtk::Paned::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .start_child(&sidebar_toolbar)
+        .end_child(&content_toolbar)
+        .resize_start_child(false)
+        .position(320)
+        .wide_handle(true)
         .build();
-    split.set_show_sidebar(true);
 
     Ui {
         split,
+        sidebar_toggle,
+        sidebar_show,
         state: RefCell::new(State {
             shown: Vec::new(),
             all,
@@ -854,7 +884,68 @@ fn connect_signals(ui: &Rc<Ui>) {
         delete.connect_activate(move |_, _| ui2.confirm_delete());
     }
     actions.add_action(&delete);
+    connect_sidebar(ui, &actions);
     ui.split.insert_action_group("session", Some(&actions));
+    connect_signals_rest(ui);
+}
+
+/// Sidebar collapse/expand: header toggle, F9, and divider-drag clamping.
+fn connect_sidebar(ui: &Rc<Ui>, actions: &gio::SimpleActionGroup) {
+    {
+        let ui2 = ui.clone();
+        ui.sidebar_toggle.connect_toggled(move |b| {
+            let paned = &ui2.split;
+            ui2.sidebar_show.set_visible(!b.is_active());
+            if b.is_active() {
+                let restored = unsafe { paned.data::<i32>("sidebar-pos").map(|p| *p.as_ref()) };
+                paned.set_position(restored.unwrap_or(320));
+            } else {
+                let pos = paned.position();
+                unsafe { paned.set_data("sidebar-pos", pos) };
+                paned.set_position(0);
+            }
+        });
+    }
+    // Keep the button in sync when F9 flips it.
+    let toggle = gio::SimpleAction::new_stateful("toggle-sidebar", None, &true.to_variant());
+    {
+        let ui2 = ui.clone();
+        toggle.connect_activate(move |action, _| {
+            let active = action.state().and_then(|s| s.get::<bool>()).unwrap_or(true);
+            action.set_state(&(!active).to_variant());
+            ui2.sidebar_toggle.set_active(!active);
+        });
+    }
+    actions.add_action(&toggle);
+    {
+        let ui2 = ui.clone();
+        ui.sidebar_show
+            .connect_clicked(move |_| ui2.sidebar_toggle.set_active(true));
+    }
+    let app = gtk::gio::Application::default().and_then(|a| a.downcast::<gtk::Application>().ok());
+    if let Some(app) = app {
+        app.set_accels_for_action("session.toggle-sidebar", &["F9"]);
+    }
+    // Clamp dragging so neither pane collapses to nothing; the
+    // sidebar hides only through the toggle.
+    let ui2 = ui.clone();
+    ui.split.connect_position_notify(move |paned| {
+        if !ui2.sidebar_toggle.is_active() {
+            return; // collapsed: position 0 is intentional
+        }
+        let width = paned.width();
+        if width <= 0 {
+            return;
+        }
+        let pos = paned.position();
+        let clamped = pos.clamp(260, (width - 360).max(260));
+        if clamped != pos {
+            paned.set_position(clamped);
+        }
+    });
+}
+
+fn connect_signals_rest(ui: &Rc<Ui>) {
     {
         let ui2 = ui.clone();
         ui.search
