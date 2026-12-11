@@ -29,15 +29,10 @@ impl Run {
 
     /// Total measured wall time, if any call had a measurable duration.
     pub fn duration_ms(&self) -> Option<i64> {
-        let mut total = 0i64;
-        let mut any = false;
-        for call in &self.calls {
-            if let Some(ms) = call.duration_ms {
-                total += ms;
-                any = true;
-            }
-        }
-        any.then_some(total)
+        self.calls
+            .iter()
+            .filter_map(|c| c.duration_ms)
+            .reduce(|a, b| a + b)
     }
 
     /// The one-line fold label: "Ran 5 tools · 2 failed · 40s".
@@ -149,17 +144,15 @@ fn attach_result(items: &mut [Item], call_id: &str, output: &str, is_error: bool
 
 /// Distinct tool names used in a session, sorted, for the filter popover.
 pub fn tool_names(items: &[Item]) -> Vec<String> {
-    let mut names: Vec<String> = items
-        .iter()
-        .filter_map(|i| match i {
-            Item::Run(run) => Some(run),
-            _ => None,
-        })
-        .flat_map(|run| run.calls.iter().map(|c| c.call.name.clone()))
-        .collect();
-    names.sort();
-    names.dedup();
-    names
+    harness_session_viewer::distinct_sorted(
+        items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Run(run) => Some(run),
+                _ => None,
+            })
+            .flat_map(|run| run.calls.iter().map(|c| c.call.name.clone())),
+    )
 }
 
 /// Long tool output shown inline before the reader asks for the rest.
@@ -211,13 +204,16 @@ mod tests {
         }
     }
 
-    /// Groups events that form a single run and returns it.
+    /// Groups events that form a single run and returns it by value.
     fn one_run(events: &[Event]) -> Run {
         let grouped = items(events);
-        let [Item::Run(run)] = grouped.as_slice() else {
-            panic!("expected exactly one run, got {grouped:?}")
-        };
-        run.clone()
+        if grouped.len() != 1 {
+            panic!("expected exactly one run, got {grouped:?}");
+        }
+        match grouped.into_iter().next() {
+            Some(Item::Run(run)) => run,
+            other => panic!("expected a run, got {other:?}"),
+        }
     }
 
     #[test]

@@ -41,7 +41,7 @@ impl Session {
 
 /// One entry of the full conversation, in file order. This is the raw
 /// material for the transcript view; grouping into turns happens later.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A user prompt: text plus how many images were attached.
     Prompt { text: String, images: usize },
@@ -61,7 +61,7 @@ pub enum Event {
     },
 }
 /// A tool invocation with the bits worth a one-line preview.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -82,29 +82,18 @@ impl Session {
 fn push_message_events(events: &mut Vec<Event>, message: &Message) {
     match message.role.as_str() {
         "user" => {
-            let images = match &message.content {
-                Content::Blocks(blocks) => {
-                    blocks.iter().filter(|b| matches!(b, Block::Image)).count()
-                }
-                _ => 0,
-            };
+            let images = message
+                .blocks()
+                .iter()
+                .filter(|b| matches!(b, Block::Image))
+                .count();
             events.push(Event::Prompt {
                 text: message.text(),
                 images,
             });
         }
         "assistant" => {
-            let Content::Blocks(blocks) = &message.content else {
-                let text = message.text();
-                if !text.trim().is_empty() {
-                    events.push(Event::Text {
-                        text,
-                        final_answer: false,
-                    });
-                }
-                return;
-            };
-            for block in blocks {
+            for block in message.blocks() {
                 match block {
                     Block::Text { text } if !text.trim().is_empty() => {
                         events.push(Event::Text {
@@ -142,24 +131,20 @@ fn push_message_events(events: &mut Vec<Event>, message: &Message) {
 /// Flags the last non-empty assistant text before each prompt (and before
 /// the end of the session) as that turn's final answer.
 fn mark_final_answers(events: &mut [Event]) {
-    let mut pending: Option<usize> = None;
-    for i in 0..events.len() {
-        match &events[i] {
-            Event::Text { .. } => pending = Some(i),
+    let mut pending: Option<&mut bool> = None;
+    for event in events {
+        match event {
+            Event::Text { final_answer, .. } => pending = Some(final_answer),
             Event::Prompt { .. } => {
-                if let Some(p) = pending.take()
-                    && let Event::Text { final_answer, .. } = &mut events[p]
-                {
-                    *final_answer = true;
+                if let Some(flag) = pending.take() {
+                    *flag = true;
                 }
             }
             _ => {}
         }
     }
-    if let Some(p) = pending
-        && let Event::Text { final_answer, .. } = &mut events[p]
-    {
-        *final_answer = true;
+    if let Some(flag) = pending {
+        *flag = true;
     }
 }
 /// The argument most worth showing next to a tool name, squeezed to one
@@ -169,6 +154,8 @@ fn key_argument(arguments: &serde_json::Value) -> String {
     let Some(map) = arguments.as_object() else {
         return String::new();
     };
+    // The fallback walks map.values() in key order: serde_json's default
+    // (preserve_order off) is a BTreeMap, so "first string" is deterministic.
     let value = PREFERRED
         .iter()
         .filter_map(|key| map.get(*key))
@@ -207,14 +194,21 @@ struct Message {
     is_error: bool,
 }
 
-/// Message content: a plain string (system) or a list of typed blocks.
+/// Message content: a list of typed blocks. A plain string (older or
+/// system messages) deserializes into a single text block, so downstream
+/// code only ever sees blocks.
 #[derive(Debug, Default, Deserialize)]
 #[serde(untagged)]
 enum Content {
-    Text(String),
     Blocks(Vec<Block>),
+    Text(#[serde(deserialize_with = "text_block")] Vec<Block>),
     #[default]
     None,
+}
+
+/// Wraps a plain-string content payload into one text block.
+fn text_block<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Block>, D::Error> {
+    String::deserialize(d).map(|text| vec![Block::Text { text }])
 }
 
 #[derive(Debug, Deserialize)]
@@ -240,20 +234,24 @@ enum Block {
 }
 
 impl Message {
+    /// The content blocks; absent content behaves like an empty list.
+    fn blocks(&self) -> &[Block] {
+        match &self.content {
+            Content::Blocks(blocks) | Content::Text(blocks) => blocks,
+            Content::None => &[],
+        }
+    }
+
     /// All text blocks joined; thinking and tool calls stay out.
     fn text(&self) -> String {
-        match &self.content {
-            Content::Text(s) => s.clone(),
-            Content::Blocks(blocks) => blocks
-                .iter()
-                .filter_map(|b| match b {
-                    Block::Text { text } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n"),
-            Content::None => String::new(),
-        }
+        self.blocks()
+            .iter()
+            .filter_map(|b| match b {
+                Block::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 }
 
@@ -340,10 +338,7 @@ pub fn delete(session: &Session) -> std::io::Result<()> {
 
 /// Distinct project directories, sorted, for the filter dropdown.
 pub fn projects(sessions: &[Session]) -> Vec<String> {
-    let mut cwds: Vec<String> = sessions.iter().map(|s| s.cwd.clone()).collect();
-    cwds.sort();
-    cwds.dedup();
-    cwds
+    crate::distinct_sorted(sessions.iter().map(|s| s.cwd.clone()))
 }
 
 /// True if a whitespace-delimited token looks like a pasted file path
@@ -435,10 +430,16 @@ mod tests {
         load_lines(&dir, "sample.jsonl", SAMPLE)
     }
 
-    /// Writes a session file made of `lines` and loads it.
+    /// Writes a session file made of `lines` and loads it. The temp dir
+    /// only needs to live until `load` has read the file.
     fn load_lines(dir: &TempDir, name: &str, lines: &str) -> Session {
         let path = dir.write(name, lines);
         load(&path).unwrap()
+    }
+
+    /// A one-prompt session body: header plus a "hi" user message.
+    fn session(ts: &str, cwd: &str) -> String {
+        format!("{}{}", header(ts, cwd), msg("user", "hi"))
     }
 
     /// Short label per event kind, for order assertions.
@@ -558,22 +559,23 @@ mod tests {
             panic!("expected a call, got {:?}", events.get(1));
         };
         assert_eq!(
-            (call.id.as_str(), call.name.as_str(), call.key_arg.as_str()),
-            ("c1", "bash", "cargo test")
+            *call,
+            ToolCall {
+                id: "c1".into(),
+                name: "bash".into(),
+                key_arg: "cargo test".into(),
+                args_json: "{\n  \"command\": \"cargo test\"\n}".into(),
+                timestamp: 100,
+            }
         );
-        assert_eq!(call.timestamp, 100);
-        let Some(Event::ToolResult {
-            call_id,
-            output,
-            is_error,
-            timestamp,
-        }) = events.get(2)
-        else {
-            panic!("expected a result");
-        };
         assert_eq!(
-            (call_id.as_str(), output.as_str(), *is_error, *timestamp),
-            ("c1", "boom", true, 900)
+            events.get(2),
+            Some(&Event::ToolResult {
+                call_id: "c1".into(),
+                output: "boom".into(),
+                is_error: true,
+                timestamp: 900,
+            })
         );
     }
     #[test]
@@ -674,9 +676,8 @@ mod tests {
             &dir,
             "odd.jsonl",
             &format!(
-                "{}{}{}{}{}",
-                header("t", "/tmp"),
-                msg("user", "hi"),
+                "{}{}{}{}",
+                session("t", "/tmp"),
                 // Unknown block kind inside an assistant message.
                 "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"mystery\"},{\"type\":\"text\",\"text\":\"ok\"}]}}\n",
                 // Unknown role contributes nothing.
@@ -780,10 +781,9 @@ mod tests {
     fn scan_sorts_newest_first_and_skips_junk() {
         // Arrange
         let dir = TempDir::new();
-        let session = |ts: &str| format!("{}{}", header(ts, "/tmp/proj"), msg("user", "hi"));
-        dir.write("proj-a/old.jsonl", &session("2026-01-01"));
-        dir.write("proj-b/new.jsonl", &session("2026-02-01"));
-        dir.write("proj-b/notes.txt", &session("2026-03-01")); // wrong extension
+        dir.write("proj-a/old.jsonl", &session("2026-01-01", "/tmp/proj"));
+        dir.write("proj-b/new.jsonl", &session("2026-02-01", "/tmp/proj"));
+        dir.write("proj-b/notes.txt", &session("2026-03-01", "/tmp/proj")); // wrong extension
         dir.write("proj-b/broken.jsonl", "not json\n");
         dir.write("loose-file", "ignored"); // not a directory
 
@@ -803,11 +803,7 @@ mod tests {
         let dir = TempDir::new();
         let mut sessions = Vec::new();
         for (i, cwd) in ["/z", "/a", "/z", "/m"].iter().enumerate() {
-            sessions.push(load_lines(
-                &dir,
-                &format!("s{i}.jsonl"),
-                &format!("{}{}", header("t", cwd), msg("user", "hi")),
-            ));
+            sessions.push(load_lines(&dir, &format!("s{i}.jsonl"), &session("t", cwd)));
         }
 
         // Act
@@ -823,11 +819,7 @@ mod tests {
     fn delete_removes_the_file_and_reports_missing_ones() {
         // Arrange
         let dir = TempDir::new();
-        let s = load_lines(
-            &dir,
-            "s.jsonl",
-            &format!("{}{}", header("t", "/tmp"), msg("user", "hi")),
-        );
+        let s = load_lines(&dir, "s.jsonl", &session("t", "/tmp"));
 
         // Act
         let first = delete(&s);

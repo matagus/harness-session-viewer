@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// What the transcript shows. Tools and thinking start folded away; prompts
 /// and narration are the conversation, so they start visible.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Filters {
     pub prompts: bool,
@@ -118,17 +118,7 @@ mod tests {
                 .join("harness-session-viewer/prefs.json")
                 .exists()
         );
-        assert_eq!(
-            (
-                back.prompts,
-                back.narration,
-                back.tools,
-                back.thinking,
-                back.errors_only,
-                back.hidden_tools.clone(),
-            ),
-            (false, false, true, true, true, f.hidden_tools)
-        );
+        assert_eq!(back, f);
     }
 
     #[test]
