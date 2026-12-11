@@ -5,6 +5,10 @@ mod shell;
 mod transcript;
 mod window;
 
+#[cfg(test)]
+#[path = "test_util.rs"]
+mod test_util;
+
 use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;

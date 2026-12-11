@@ -416,6 +416,7 @@ pub fn squeeze_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{TempDir, header, msg};
 
     const SAMPLE: &str = concat!(
         "{\"type\":\"session\",\"version\":3,\"id\":\"x\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/tmp/proj\"}\n",
@@ -428,43 +429,35 @@ mod tests {
         "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Second reply.\"}]}}\n",
     );
 
-    fn sample_file() -> PathBuf {
-        // A unique file per call: tests run in parallel and must not see
-        // each other's half-written samples.
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("hsv-tests-{}-{n}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("sample.jsonl");
-        fs::write(&path, SAMPLE).unwrap();
-        path
+    /// The sample session, loaded from a self-cleaning temp file.
+    fn sample() -> Session {
+        let dir = TempDir::new();
+        load_lines(&dir, "sample.jsonl", SAMPLE)
     }
 
-    #[test]
-    fn loads_title_cwd_and_timestamp() {
-        let s = load(&sample_file()).unwrap();
-        assert_eq!(s.title, "Fix the bug");
-        assert_eq!(s.cwd, "/tmp/proj");
-        assert_eq!(s.timestamp, "2026-01-01T00:00:00.000Z");
+    /// Writes a session file made of `lines` and loads it.
+    fn load_lines(dir: &TempDir, name: &str, lines: &str) -> Session {
+        let path = dir.write(name, lines);
+        load(&path).unwrap()
     }
 
-    #[test]
-    fn trailing_turn_without_a_new_prompt_is_kept() {
-        let dir = sample_file().parent().unwrap().to_path_buf();
-        let path = dir.join("trailing.jsonl");
-        fs::write(
-            &path,
-            concat!(
-                "{\"type\":\"session\",\"timestamp\":\"t\",\"cwd\":\"/tmp\"}\n",
-                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
-                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n",
-                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"final\"}]}}\n",
-            ),
-        )
-        .unwrap();
-        let s = load(&path).unwrap();
-        let finals: Vec<&str> = s
-            .events()
+    /// Short label per event kind, for order assertions.
+    fn kinds(s: &Session) -> Vec<&'static str> {
+        s.events()
+            .iter()
+            .map(|e| match e {
+                Event::Prompt { .. } => "prompt",
+                Event::Thinking { .. } => "thinking",
+                Event::Text { .. } => "text",
+                Event::Call(_) => "call",
+                Event::ToolResult { .. } => "result",
+            })
+            .collect()
+    }
+
+    /// The texts flagged as final answers, in order.
+    fn finals(s: &Session) -> Vec<&str> {
+        s.events()
             .iter()
             .filter_map(|e| match e {
                 Event::Text {
@@ -473,13 +466,47 @@ mod tests {
                 } => Some(text.as_str()),
                 _ => None,
             })
-            .collect();
-        assert_eq!(finals, ["final"]);
+            .collect()
+    }
+
+    #[test]
+    fn loads_title_cwd_and_timestamp() {
+        // Arrange & Act
+        let s = sample();
+
+        // Assert
+        assert_eq!(s.title, "Fix the bug");
+        assert_eq!(s.cwd, "/tmp/proj");
+        assert_eq!(s.timestamp, "2026-01-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn trailing_turn_without_a_new_prompt_is_kept() {
+        // Arrange
+        let dir = TempDir::new();
+        let path = dir.write(
+            "trailing.jsonl",
+            concat!(
+                "{\"type\":\"session\",\"timestamp\":\"t\",\"cwd\":\"/tmp\"}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n",
+                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"final\"}]}}\n",
+            ),
+        );
+
+        // Act
+        let s = load(&path).unwrap();
+
+        // Assert
+        assert_eq!(finals(&s), ["final"]);
     }
 
     #[test]
     fn search_covers_both_sides_case_insensitively() {
-        let s = load(&sample_file()).unwrap();
+        // Arrange & Act
+        let s = sample();
+
+        // Assert
         assert!(s.matches("fix BUG"));
         assert!(s.matches("second"));
         assert!(!s.matches("output")); // tool results are not conversation
@@ -489,20 +516,12 @@ mod tests {
 
     #[test]
     fn events_cover_prompts_thinking_calls_results_and_texts() {
-        let s = load(&sample_file()).unwrap();
-        let events = s.events();
-        let kinds: Vec<&str> = events
-            .iter()
-            .map(|e| match e {
-                Event::Prompt { .. } => "prompt",
-                Event::Thinking { .. } => "thinking",
-                Event::Text { .. } => "text",
-                Event::Call(_) => "call",
-                Event::ToolResult { .. } => "result",
-            })
-            .collect();
+        // Arrange & Act
+        let s = sample();
+
+        // Assert
         assert_eq!(
-            kinds,
+            kinds(&s),
             [
                 "prompt", "thinking", "text", "call", "result", "text", "prompt", "text"
             ]
@@ -510,36 +529,31 @@ mod tests {
     }
     #[test]
     fn events_mark_only_the_last_text_of_each_turn_as_final() {
-        let s = load(&sample_file()).unwrap();
-        let events = s.events();
-        let finals: Vec<&str> = events
-            .iter()
-            .filter_map(|e| match e {
-                Event::Text {
-                    text,
-                    final_answer: true,
-                } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(finals, ["Done **fixing**.", "Second reply."]);
+        // Arrange & Act
+        let s = sample();
+
+        // Assert
+        assert_eq!(finals(&s), ["Done **fixing**.", "Second reply."]);
     }
     #[test]
     fn tool_calls_carry_a_key_argument_and_results_carry_errors() {
-        let dir = sample_file().parent().unwrap().to_path_buf();
-        let path = dir.join("tools.jsonl");
-        fs::write(
-            &path,
+        // Arrange
+        let dir = TempDir::new();
+        let path = dir.write(
+            "tools.jsonl",
             concat!(
                 "{\"type\":\"session\",\"timestamp\":\"t\",\"cwd\":\"/tmp\"}\n",
                 "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
                 "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"timestamp\":100,\"content\":[{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"bash\",\"arguments\":{\"command\":\"cargo test\"}}]}}\n",
                 "{\"type\":\"message\",\"message\":{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"isError\":true,\"timestamp\":900,\"content\":[{\"type\":\"text\",\"text\":\"boom\"}]}}\n",
             ),
-        )
-        .unwrap();
+        );
+
+        // Act
         let s = load(&path).unwrap();
         let events = s.events();
+
+        // Assert
         let Some(Event::Call(call)) = events.get(1) else {
             panic!("expected a call, got {:?}", events.get(1));
         };
@@ -564,55 +578,264 @@ mod tests {
     }
     #[test]
     fn title_skips_leading_file_paths() {
-        // Unescaped path with spaces: only the leading `/…` token is dropped.
-        assert_eq!(
-            first_line(
-                "/Users/me/Desktop/Screenshot 2026-12-10 at 8.40.29 AM.png take a look at this"
+        // Arrange: (input, expected title) pairs.
+        let cases = [
+            // Unescaped path with spaces: only the leading `/…` token is dropped.
+            (
+                "/Users/me/Desktop/Screenshot 2026-12-10 at 8.40.29 AM.png take a look at this",
+                "2026-12-10 at 8.40.29 AM.png take a look at this",
             ),
-            "2026-12-10 at 8.40.29 AM.png take a look at this"
-        );
-        // Shell-escaped path with spaces, then the real prompt.
-        assert_eq!(
-            first_line(
-                r"/Users/me/Desktop/Screenshot\ 2026-12-10\ at\ 8.40.29\ AM.png why is this broken?"
+            // Shell-escaped path with spaces, then the real prompt.
+            (
+                r"/Users/me/Desktop/Screenshot\ 2026-12-10\ at\ 8.40.29\ AM.png why is this broken?",
+                "why is this broken?",
             ),
-            "why is this broken?"
-        );
-        // Quoted path with spaces.
-        assert_eq!(
-            first_line("\"/Users/me/Desktop/Screenshot 2026.png\" why is this broken?"),
-            "why is this broken?"
-        );
-        assert_eq!(
-            first_line("~/notes.md ./a.rs summarize these"),
-            "summarize these"
-        );
-        // Path on its own line: fall through to the next line.
-        assert_eq!(
-            first_line("/tmp/data.csv\nwhat does this contain?"),
-            "what does this contain?"
-        );
-        // Nothing but a path: keep it rather than showing "(empty)".
-        assert_eq!(first_line("/tmp/data.csv"), "/tmp/data.csv");
-        // Ordinary prompts are untouched, including ones mentioning paths later.
-        assert_eq!(
-            first_line("Fix the bug in /tmp/x.rs"),
-            "Fix the bug in /tmp/x.rs"
-        );
-        assert_eq!(first_line("Fix the bug"), "Fix the bug");
+            // Quoted path with spaces.
+            (
+                "\"/Users/me/Desktop/Screenshot 2026.png\" why is this broken?",
+                "why is this broken?",
+            ),
+            ("~/notes.md ./a.rs summarize these", "summarize these"),
+            // Path on its own line: fall through to the next line.
+            (
+                "/tmp/data.csv\nwhat does this contain?",
+                "what does this contain?",
+            ),
+            // Nothing but a path: keep it rather than showing "(empty)".
+            ("/tmp/data.csv", "/tmp/data.csv"),
+            // Ordinary prompts are untouched, even ones mentioning paths later.
+            ("Fix the bug in /tmp/x.rs", "Fix the bug in /tmp/x.rs"),
+            ("Fix the bug", "Fix the bug"),
+        ];
+
+        for (text, expected) in cases {
+            // Act
+            let title = first_line(text);
+
+            // Assert
+            assert_eq!(title, expected, "{text}");
+        }
     }
 
     #[test]
     fn string_content_and_unknown_entries_are_tolerated() {
-        let entry = parse_line(
-            "{\"type\":\"message\",\"message\":{\"role\":\"system\",\"content\":\"plain\"}}",
-        )
-        .unwrap();
-        assert!(matches!(entry, Entry::Message { .. }));
-        assert!(matches!(
-            parse_line("{\"type\":\"custom\"}").unwrap(),
-            Entry::Other
-        ));
-        assert!(parse_line("not json").is_none());
+        // Arrange
+        let system_line =
+            "{\"type\":\"message\",\"message\":{\"role\":\"system\",\"content\":\"plain\"}}";
+
+        // Act
+        let message = parse_line(system_line).unwrap();
+        let custom = parse_line("{\"type\":\"custom\"}").unwrap();
+        let garbage = parse_line("not json");
+
+        // Assert
+        assert!(matches!(message, Entry::Message { .. }));
+        assert!(matches!(custom, Entry::Other));
+        assert!(garbage.is_none());
+    }
+
+    #[test]
+    fn load_rejects_files_without_header_prompt_or_existence() {
+        // Arrange
+        let dir = TempDir::new();
+        // No header (timestamp stays empty).
+        let no_header = dir.write("a.jsonl", &msg("user", "hi"));
+        // Header but no user message (title stays empty).
+        let no_user = dir.write(
+            "b.jsonl",
+            &format!("{}{}", header("t", "/tmp"), msg("assistant", "hello")),
+        );
+        // A bad line aborts the whole file.
+        let bad_line = dir.write(
+            "c.jsonl",
+            &format!("{}not json\n{}", header("t", "/tmp"), msg("user", "hi")),
+        );
+        let paths = [
+            no_header,
+            no_user,
+            bad_line,
+            dir.path().join("missing.jsonl"),
+        ];
+
+        for path in paths {
+            // Act
+            let loaded = load(&path);
+
+            // Assert
+            assert!(loaded.is_none(), "{}", path.display());
+        }
+    }
+
+    #[test]
+    fn unknown_roles_blocks_and_missing_content_are_skipped() {
+        // Arrange
+        let dir = TempDir::new();
+        let s = load_lines(
+            &dir,
+            "odd.jsonl",
+            &format!(
+                "{}{}{}{}{}",
+                header("t", "/tmp"),
+                msg("user", "hi"),
+                // Unknown block kind inside an assistant message.
+                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"mystery\"},{\"type\":\"text\",\"text\":\"ok\"}]}}\n",
+                // Unknown role contributes nothing.
+                msg("system", "ignored"),
+                // No content field at all: empty text, no events.
+                "{\"type\":\"message\",\"message\":{\"role\":\"assistant\"}}\n",
+            ),
+        );
+
+        // Assert
+        assert_eq!(kinds(&s), ["prompt", "text"]);
+        assert!(!s.matches("ignored"));
+    }
+
+    #[test]
+    fn prompts_count_images_and_assistant_string_content_becomes_text() {
+        // Arrange
+        let dir = TempDir::new();
+        let s = load_lines(
+            &dir,
+            "img.jsonl",
+            &format!(
+                "{}{}{}{}",
+                header("t", "/tmp"),
+                "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"image\"},{\"type\":\"text\",\"text\":\"look\"},{\"type\":\"image\"}]}}\n",
+                msg("assistant", "plain reply"),
+                msg("assistant", "   "), // whitespace-only text is dropped
+            ),
+        );
+
+        // Act
+        let events = s.events();
+
+        // Assert
+        assert!(matches!(&events[0], Event::Prompt { text, images: 2 } if text == "look"));
+        assert!(
+            matches!(&events[1], Event::Text { text, final_answer: true } if text == "plain reply")
+        );
+        assert_eq!(events.len(), 2);
+    }
+
+    #[test]
+    fn key_argument_prefers_known_keys_then_any_string() {
+        use serde_json::json;
+
+        // Arrange: (arguments, expected key arg) pairs.
+        let cases = [
+            (json!({"command": "ls", "path": "p"}), "ls"),
+            (json!({"path": "p", "query": "q"}), "p"),
+            (json!({"file_path": "f"}), "f"),
+            (json!({"pattern": "rx"}), "rx"),
+            (json!({"query": "q"}), "q"),
+            (json!({"code": "x=1"}), "x=1"),
+            (json!({"zebra": "fallback"}), "fallback"),
+            (json!({"n": 1, "flag": true}), "(empty)"), // no strings: first_line fallback
+            (json!("not an object"), ""),
+            (json!({"command": "first\nsecond"}), "first"),
+        ];
+
+        for (args, expected) in cases {
+            // Act
+            let key_arg = key_argument(&args);
+
+            // Assert
+            assert_eq!(key_arg, expected, "{args}");
+        }
+    }
+
+    #[test]
+    fn squeeze_line_takes_first_non_empty_line_and_caps_at_90_chars() {
+        // Arrange: (input, expected line) pairs.
+        let cases = [
+            ("", "(empty)"),
+            ("\n \n\t\n", "(empty)"),
+            ("\n  first real line  \nsecond", "first real line"),
+            ("x\ny", "x"),
+        ];
+
+        for (text, expected) in cases {
+            // Act
+            let line = squeeze_line(text);
+
+            // Assert
+            assert_eq!(line, expected, "{text:?}");
+        }
+
+        // Arrange: multi-byte chars count as chars, not bytes.
+        let long = "é".repeat(120);
+        let exact = "a".repeat(90);
+
+        // Act
+        let squeezed = squeeze_line(&long);
+        let untouched = squeeze_line(&exact);
+
+        // Assert
+        assert_eq!(squeezed, format!("{}…", "é".repeat(90)));
+        assert_eq!(untouched, exact); // no ellipsis at exactly 90
+    }
+
+    #[test]
+    fn scan_sorts_newest_first_and_skips_junk() {
+        // Arrange
+        let dir = TempDir::new();
+        let session = |ts: &str| format!("{}{}", header(ts, "/tmp/proj"), msg("user", "hi"));
+        dir.write("proj-a/old.jsonl", &session("2026-01-01"));
+        dir.write("proj-b/new.jsonl", &session("2026-02-01"));
+        dir.write("proj-b/notes.txt", &session("2026-03-01")); // wrong extension
+        dir.write("proj-b/broken.jsonl", "not json\n");
+        dir.write("loose-file", "ignored"); // not a directory
+
+        // Act
+        let found = scan(dir.path());
+        let missing_root = scan(Path::new("/nonexistent-hsv-root"));
+
+        // Assert
+        let stamps: Vec<&str> = found.iter().map(|s| s.timestamp.as_str()).collect();
+        assert_eq!(stamps, ["2026-02-01", "2026-01-01"]);
+        assert!(missing_root.is_empty());
+    }
+
+    #[test]
+    fn projects_are_distinct_and_sorted() {
+        // Arrange
+        let dir = TempDir::new();
+        let mut sessions = Vec::new();
+        for (i, cwd) in ["/z", "/a", "/z", "/m"].iter().enumerate() {
+            sessions.push(load_lines(
+                &dir,
+                &format!("s{i}.jsonl"),
+                &format!("{}{}", header("t", cwd), msg("user", "hi")),
+            ));
+        }
+
+        // Act
+        let listed = projects(&sessions);
+        let none = projects(&[]);
+
+        // Assert
+        assert_eq!(listed, ["/a", "/m", "/z"]);
+        assert!(none.is_empty());
+    }
+
+    #[test]
+    fn delete_removes_the_file_and_reports_missing_ones() {
+        // Arrange
+        let dir = TempDir::new();
+        let s = load_lines(
+            &dir,
+            "s.jsonl",
+            &format!("{}{}", header("t", "/tmp"), msg("user", "hi")),
+        );
+
+        // Act
+        let first = delete(&s);
+        let second = delete(&s); // already gone
+
+        // Assert
+        first.unwrap();
+        assert!(!s.path.exists());
+        assert!(second.is_err());
     }
 }

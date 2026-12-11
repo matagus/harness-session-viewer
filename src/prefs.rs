@@ -67,19 +67,131 @@ pub fn save(filters: &Filters) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{EnvVar, TempDir, env_guard};
 
     #[test]
     fn defaults_hide_the_noisy_parts() {
+        // Arrange & Act
         let f = Filters::default();
+
+        // Assert
         assert!(f.prompts && f.narration);
         assert!(!f.tools && !f.thinking);
     }
 
     #[test]
     fn partial_files_fill_in_the_defaults() {
-        let f: Filters = serde_json::from_str("{\"tools\":true}").unwrap();
+        // Arrange
+        let json = "{\"tools\":true}";
+
+        // Act
+        let f: Filters = serde_json::from_str(json).unwrap();
+
+        // Assert
         assert!(f.tools);
         assert!(f.prompts); // untouched keys keep their defaults
         assert!(!f.thinking);
+    }
+
+    #[test]
+    fn save_then_load_roundtrips_every_field() {
+        // Arrange
+        let dir = TempDir::new();
+        let _lock = env_guard();
+        let _xdg = EnvVar::set("XDG_CONFIG_HOME", dir.path());
+        let f = Filters {
+            prompts: false,
+            narration: false,
+            tools: true,
+            thinking: true,
+            errors_only: true,
+            hidden_tools: vec!["bash".into(), "read".into()],
+        };
+
+        // Act
+        save(&f);
+        let back = load();
+
+        // Assert
+        assert!(
+            dir.path()
+                .join("harness-session-viewer/prefs.json")
+                .exists()
+        );
+        assert_eq!(
+            (
+                back.prompts,
+                back.narration,
+                back.tools,
+                back.thinking,
+                back.errors_only,
+                back.hidden_tools.clone(),
+            ),
+            (false, false, true, true, true, f.hidden_tools)
+        );
+    }
+
+    #[test]
+    fn missing_or_corrupt_files_fall_back_to_defaults() {
+        // Arrange: nothing saved yet.
+        let dir = TempDir::new();
+        let _lock = env_guard();
+        let _xdg = EnvVar::set("XDG_CONFIG_HOME", dir.path());
+
+        // Act
+        let fresh = load();
+
+        // Assert
+        assert!(!fresh.tools);
+
+        // Arrange: corrupt JSON on disk.
+        dir.write("harness-session-viewer/prefs.json", "{not json");
+
+        // Act
+        let corrupt = load();
+
+        // Assert: defaults, not a panic.
+        assert!(corrupt.prompts && !corrupt.tools);
+    }
+
+    #[test]
+    fn config_dir_honours_xdg_then_home_then_nothing() {
+        // Arrange: XDG set wins.
+        let _lock = env_guard();
+        let _xdg = EnvVar::set("XDG_CONFIG_HOME", "/xdg-base");
+
+        // Act
+        let xdg_dir = dir();
+
+        // Assert
+        assert_eq!(
+            xdg_dir,
+            Some(PathBuf::from("/xdg-base/harness-session-viewer"))
+        );
+
+        // Arrange: no XDG, HOME fallback.
+        let _xdg = EnvVar::unset("XDG_CONFIG_HOME");
+        let _home = EnvVar::set("HOME", "/home/me");
+
+        // Act
+        let home_dir = dir();
+
+        // Assert
+        assert_eq!(
+            home_dir,
+            Some(PathBuf::from("/home/me/.config/harness-session-viewer"))
+        );
+
+        // Arrange: neither variable set.
+        let _home = EnvVar::unset("HOME");
+
+        // Act: without a config dir, load defaults and save is a silent no-op.
+        let no_dir = dir();
+        let defaults = load();
+        save(&Filters::default());
+
+        // Assert
+        assert_eq!(no_dir, None);
+        assert!(!defaults.tools);
     }
 }
