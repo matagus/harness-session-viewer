@@ -60,6 +60,11 @@ const CSS: &str = "
   background: alpha(currentColor, 0.09);
   min-height: 1px;
 }
+/* Pull the content header's start widgets (Back) closer to the paned
+   divider: libadwaita pads the header box by 7px on each side. */
+.content-header > windowhandle > box {
+  padding-left: 2px;
+}
 ";
 
 /// Which view the main pane is showing.
@@ -144,13 +149,15 @@ pub fn present(app: &adw::Application) {
     let shell = Shell::new(app, &ui.split);
     connect_signals(&ui);
     // Restore the last open project when it still exists in the store.
+    // The sidebar lists projects either way: the restored view only
+    // swaps the main pane, so the drill-down stays visible.
     let last = prefs::load_nav().last_project;
     let known = last
         .as_ref()
         .is_some_and(|p| ui.state.borrow().all.iter().any(|s| &s.cwd == p));
-    match last {
-        Some(project) if known => ui.show_project_sessions(&project),
-        _ => ui.show_projects(),
+    ui.show_projects();
+    if let Some(project) = last.filter(|_| known) {
+        ui.show_project_sessions(&project);
     }
     // The lists are filled before the window's first frame; on the macOS
     // backend that first paint can otherwise stay blank until an input
@@ -306,6 +313,7 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
 
     let title = adw::WindowTitle::new("Session Viewer", "");
     let content_header = adw::HeaderBar::new();
+    content_header.add_css_class("content-header");
     content_header.set_title_widget(Some(&title));
 
     // Back out of the sessions list or the reader; hidden in Projects.
@@ -570,7 +578,9 @@ impl Ui {
         self.refresh_list();
     }
 
-    /// Opens one project's sessions in the main pane.
+    /// Opens one project's sessions in the main pane. The sidebar keeps
+    /// its current rows (projects, or search matches while a query is
+    /// active) — drilling down swaps the main pane, not the sidebar.
     fn show_project_sessions(&self, cwd: &str) {
         {
             let mut state = self.state.borrow_mut();
@@ -2489,10 +2499,15 @@ mod ui_tests {
             present(&app);
             pump();
 
-            // Assert: the remembered project's sessions view opened.
+            // Assert: the remembered project's sessions view opened, and
+            // the sidebar still lists projects (the drill-down stays
+            // visible even when a project is restored).
             let window = app.active_window().expect("a window");
             let stack = find_stack(&window.clone().upcast()).expect("the content stack");
             assert_eq!(stack.visible_child_name().as_deref(), Some("sessions"));
+            let sidebar =
+                find_navigation_sidebar(&window.clone().upcast()).expect("the sidebar list");
+            assert!(sidebar.row_at_index(0).is_some());
             window.close();
 
             // Arrange: remember a project that no longer exists.
@@ -2517,6 +2532,14 @@ mod ui_tests {
         descendants(root)
             .into_iter()
             .find_map(|w| w.downcast::<gtk::Stack>().ok())
+    }
+
+    /// The sidebar's navigation ListBox inside a window's widget tree.
+    fn find_navigation_sidebar(root: &gtk::Widget) -> Option<gtk::ListBox> {
+        descendants(root).into_iter().find_map(|w| {
+            let list = w.downcast::<gtk::ListBox>().ok()?;
+            list.has_css_class("navigation-sidebar").then_some(list)
+        })
     }
 
     #[test]
