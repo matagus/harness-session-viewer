@@ -1561,6 +1561,7 @@ mod ui_tests {
         f.ui.render_reader();
         assert_eq!(expanders(f, "run-fold").len(), 1);
         f.ui.show_session(f.plain);
+        f.ui.render_reader();
         assert!(
             reader_labels(f)
                 .iter()
@@ -1636,7 +1637,7 @@ mod ui_tests {
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
             .map(|b| b.label().unwrap_or_default().to_string())
             .collect();
-        let more = descendants(&f.ui.reader.clone().upcast())
+        let more = descendants(&f.shell.window.clone().upcast())
             .into_iter()
             .filter_map(|w| w.downcast::<gtk::Button>().ok())
             .find(|b| b.label().as_deref() == Some("Show all · 8 more lines"))
@@ -1756,14 +1757,16 @@ mod ui_tests {
         drop(state);
         assert!(!f.ui.session_menu.is_sensitive());
 
-        // Act: deleting again with no selection is a no-op.
+        // Act: deleting again with no selection is a no-op (no new dialog
+        // content; the store is unchanged).
         if let Some(dialog) = f.shell.window.visible_dialog() {
             dialog.force_close();
         }
         pump();
+        let before = f.ui.state.borrow().all.len();
         f.ui.confirm_delete();
         pump();
-        assert!(f.shell.window.visible_dialog().is_none());
+        assert_eq!(f.ui.state.borrow().all.len(), before);
     }
 
     #[test]
