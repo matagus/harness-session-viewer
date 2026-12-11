@@ -1150,11 +1150,29 @@ mod ui_tests {
 
     /// Runs one scenario on the GTK thread against the shared fixture.
     /// Must be called from `with_gtk`, i.e. already on that thread.
+    /// Restores the session store afterwards so scenarios stay independent
+    /// even when an earlier one failed mid-way.
     fn with_fixture(f: impl FnOnce(&Fixture)) {
         let fix = FIX.get_or_init(|| build_fixture().map(OnGtkThread));
-        if let Some(fix) = fix.as_ref() {
-            f(&fix.0);
+        let Some(fix) = fix.as_ref() else { return };
+        let fix = &fix.0;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(fix)));
+        restore_store(fix);
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
         }
+    }
+
+    /// Re-scans the fixture's session files and resets the reader state.
+    fn restore_store(f: &Fixture) {
+        let all = sessions::scan(f.dir.path());
+        let mut state = f.ui.state.borrow_mut();
+        state.all = all;
+        state.current = None;
+        state.shown.clear();
+        drop(state);
+        f.ui.search.set_text("");
+        f.ui.project_filter.set_selected(0);
     }
 
     fn build_fixture() -> Option<Fixture> {
@@ -1199,6 +1217,9 @@ mod ui_tests {
         let app = adw::Application::builder()
             .application_id("io.github.matagus.HarnessSessionViewer.ui-tests")
             .build();
+        // Registering emits startup, which GTK requires before windows.
+        app.register(None::<&gio::Cancellable>)
+            .expect("register app");
         let shell = Shell::new(&app, &ui.split);
         connect_signals(&ui);
         ui.refresh_list();
