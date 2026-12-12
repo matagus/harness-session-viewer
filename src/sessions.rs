@@ -525,9 +525,39 @@ pub fn delete(session: &Session) -> std::io::Result<()> {
     fs::remove_file(&session.path)
 }
 
-/// Distinct project directories, sorted, for the filter dropdown.
-pub fn projects(sessions: &[Session]) -> Vec<String> {
-    crate::distinct_sorted(sessions.iter().map(|s| s.cwd.clone()))
+/// One project's roll-up for the projects view: where it lives, how many
+/// sessions it holds, and when its newest session started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectSummary {
+    pub cwd: String,
+    pub count: usize,
+    /// Timestamp of the most recent session (ISO, sorts chronologically).
+    pub last_timestamp: String,
+}
+
+/// Per-project summaries, newest activity first. Ties break on the path
+/// so the order is stable regardless of scan order.
+pub fn project_summaries(sessions: &[Session]) -> Vec<ProjectSummary> {
+    let mut by_cwd: std::collections::BTreeMap<&str, ProjectSummary> =
+        std::collections::BTreeMap::new();
+    for s in sessions {
+        let entry = by_cwd.entry(s.cwd.as_str()).or_insert(ProjectSummary {
+            cwd: s.cwd.clone(),
+            count: 0,
+            last_timestamp: String::new(),
+        });
+        entry.count += 1;
+        if s.timestamp > entry.last_timestamp {
+            entry.last_timestamp = s.timestamp.clone();
+        }
+    }
+    let mut summaries: Vec<ProjectSummary> = by_cwd.into_values().collect();
+    summaries.sort_by(|a, b| {
+        b.last_timestamp
+            .cmp(&a.last_timestamp)
+            .then_with(|| a.cwd.cmp(&b.cwd))
+    });
+    summaries
 }
 
 /// Shortens a project path for display: the home directory becomes `~`,
@@ -1106,21 +1136,51 @@ mod tests {
     }
 
     #[test]
-    fn projects_are_distinct_and_sorted() {
-        // Arrange
+    fn project_summaries_count_sessions_newest_first() {
+        // Arrange: /old has one old session; /new has two, one newer.
         let dir = TempDir::new();
-        let sessions: Vec<Session> = ["/z", "/a", "/z", "/m"]
+        let sessions: Vec<Session> = [
+            ("2026-01-01T00:00:00Z", "/old"),
+            ("2026-02-01T00:00:00Z", "/new"),
+            ("2026-03-01T00:00:00Z", "/new"),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, (ts, cwd))| load_lines(&dir, &format!("s{i}.jsonl"), &session(ts, cwd)))
+        .collect();
+
+        // Act
+        let summaries = project_summaries(&sessions);
+
+        // Assert: newest activity first, counts and last timestamps right.
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0].cwd, "/new");
+        assert_eq!(summaries[0].count, 2);
+        assert_eq!(summaries[0].last_timestamp, "2026-03-01T00:00:00Z");
+        assert_eq!(summaries[1].cwd, "/old");
+        assert_eq!(summaries[1].count, 1);
+        assert_eq!(summaries[1].last_timestamp, "2026-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn project_summaries_break_ties_on_path_and_handle_empty() {
+        // Arrange: equal timestamps, unsorted input.
+        let dir = TempDir::new();
+        let sessions: Vec<Session> = ["/z", "/a"]
             .iter()
             .enumerate()
             .map(|(i, cwd)| load_lines(&dir, &format!("s{i}.jsonl"), &session("t", cwd)))
             .collect();
 
         // Act
-        let listed = projects(&sessions);
-        let none = projects(&[]);
+        let tied = project_summaries(&sessions);
+        let none = project_summaries(&[]);
 
-        // Assert
-        assert_eq!(listed, ["/a", "/m", "/z"]);
+        // Assert: alphabetical tie-break, empty input yields nothing.
+        assert_eq!(
+            tied.iter().map(|p| p.cwd.as_str()).collect::<Vec<_>>(),
+            ["/a", "/z"]
+        );
         assert!(none.is_empty());
     }
 

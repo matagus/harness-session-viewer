@@ -48,10 +48,12 @@ jobs:
       - uses: actions/checkout@v7
 
       # libadwaita >= 1.7 (the v1_7 feature) needs Ubuntu 26.04.
+      # xauth is required by xvfb-run; without it the wrapper fails and
+      # the widget tests silently skip, zeroing their coverage.
       - name: Install GTK4 / libadwaita
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev xvfb
+          sudo apt-get install -y --no-install-recommends libgtk-4-dev libadwaita-1-dev xvfb xauth
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -62,13 +64,13 @@ jobs:
       # A regression turns the check red and is commented on the pull request.
       # It only blocks merging if the check is marked as required in the branch
       # protection rules.
-      # Widget tests need a display for coverage; wrap every cargo
-      # invocation in Xvfb via CARGO (cargo-crap runs `cargo llvm-cov`,
-      # which honours it too).
-      - name: Point CARGO at an Xvfb wrapper
+      # Widget tests need a display for coverage. Start one Xvfb server
+      # for the whole job and export DISPLAY: wrapping each cargo call in
+      # its own xvfb-run proved unreliable (the tests skipped, zeroing
+      # window.rs coverage and flagging false regressions).
+      - name: Start Xvfb for the widget tests
         run: |
-          printf '#!/bin/sh\nexec xvfb-run -a cargo "$@"\n' > "$RUNNER_TEMP/cargo-xvfb"
-          chmod +x "$RUNNER_TEMP/cargo-xvfb"
-          echo "CARGO=$RUNNER_TEMP/cargo-xvfb" >> "$GITHUB_ENV"
+          Xvfb :99 -screen 0 1280x1024x24 &
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
       - name: cargo crap
         uses: minikin/cargo-crap@v1
