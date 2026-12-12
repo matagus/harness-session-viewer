@@ -72,6 +72,18 @@ pub struct Nav {
     pub last_project: Option<String>,
 }
 
+impl Nav {
+    /// The project to reopen at startup: the remembered one only when
+    /// it still exists among the store's session cwds. `None` means
+    /// "fall back to the Projects view". Pure so the decision is
+    /// unit-testable without GTK.
+    pub fn restore_target(&self, known_cwds: &[String]) -> Option<String> {
+        self.last_project
+            .clone()
+            .filter(|p| known_cwds.iter().any(|cwd| cwd == p))
+    }
+}
+
 /// Reads the saved navigation context, or the default when nothing is
 /// saved yet.
 pub fn load_nav() -> Nav {
@@ -170,6 +182,43 @@ mod tests {
 
         // Assert: defaults, not a panic.
         assert!(corrupt.prompts && !corrupt.tools);
+    }
+
+    #[test]
+    fn restore_target_opens_the_remembered_project_when_it_still_exists() {
+        let nav = Nav {
+            last_project: Some("/work/api".into()),
+        };
+        let known = vec!["/work".to_string(), "/work/api".to_string()];
+        assert_eq!(nav.restore_target(&known), Some("/work/api".into()));
+    }
+
+    #[test]
+    fn restore_target_falls_back_when_the_project_is_gone() {
+        let nav = Nav {
+            last_project: Some("/gone".into()),
+        };
+        let known = vec!["/work".to_string()];
+        assert_eq!(nav.restore_target(&known), None);
+    }
+
+    #[test]
+    fn restore_target_falls_back_without_a_memory_or_store() {
+        assert_eq!(Nav::default().restore_target(&["/work".into()]), None);
+        let nav = Nav {
+            last_project: Some("/work".into()),
+        };
+        assert_eq!(nav.restore_target(&[]), None);
+    }
+
+    #[test]
+    fn restore_target_requires_an_exact_cwd_match() {
+        let nav = Nav {
+            last_project: Some("/work/api".into()),
+        };
+        // Prefixes and parents are not the same project.
+        let known = vec!["/work".to_string(), "/work/api-v2".to_string()];
+        assert_eq!(nav.restore_target(&known), None);
     }
 
     #[test]

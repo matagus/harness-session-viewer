@@ -166,11 +166,14 @@ pub fn present(app: &adw::Application) {
 /// the main pane, so the drill-down stays visible.
 fn restore_last_project(ui: &Ui) {
     ui.show_projects();
-    let last = prefs::load_nav().last_project;
-    let known = last
-        .as_ref()
-        .is_some_and(|p| ui.state.borrow().all.iter().any(|s| &s.cwd == p));
-    if let Some(project) = last.filter(|_| known) {
+    let known: Vec<String> = ui
+        .state
+        .borrow()
+        .all
+        .iter()
+        .map(|s| s.cwd.clone())
+        .collect();
+    if let Some(project) = prefs::load_nav().restore_target(&known) {
         ui.show_project_sessions(&project);
     }
 }
@@ -2676,28 +2679,17 @@ mod ui_tests {
 
             // Assert: the remembered project's sessions view opened, and
             // the sidebar still lists projects (the drill-down stays
-            // visible even when a project is restored).
+            // visible even when a project is restored). The gone-project
+            // fallback is covered by the pure prefs::Nav::restore_target
+            // tests; a second present after close() is unreliable
+            // headless (the closed window can still be the active one),
+            // so this stays a single present cycle.
             let window = app.active_window().expect("a window");
             let stack = find_stack(&window.clone().upcast()).expect("the content stack");
             assert_eq!(stack.visible_child_name().as_deref(), Some("sessions"));
             let sidebar =
                 find_navigation_sidebar(&window.clone().upcast()).expect("the sidebar list");
             assert!(sidebar.row_at_index(0).is_some());
-            window.close();
-
-            // Arrange: remember a project that no longer exists.
-            prefs::save_nav(&prefs::Nav {
-                last_project: Some("/gone".into()),
-            });
-
-            // Act
-            present(&app);
-            pump();
-
-            // Assert: falls back to the Projects view (empty hint).
-            let window = app.active_window().expect("a window");
-            let stack = find_stack(&window.clone().upcast()).expect("the content stack");
-            assert_eq!(stack.visible_child_name().as_deref(), Some("empty"));
             window.close();
         });
     }
