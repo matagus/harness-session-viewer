@@ -288,6 +288,10 @@ fn build_reader() -> (gtk::Label, gtk::Box, gtk::ScrolledWindow) {
         .xalign(0.0)
         .wrap(true)
         .selectable(true)
+        // A focusable selectable label selects all its text when it
+        // receives focus (e.g. when the reader pane is shown), which
+        // looks like a stray highlight. Keep drag-to-copy, skip focus.
+        .can_focus(false)
         .css_classes(["meta-row", "caption"])
         .margin_top(12)
         .margin_start(24)
@@ -1937,6 +1941,10 @@ mod ui_tests {
             f.ui.meta_row.label(),
             "900ms · 1 prompt · 2 replies · 3 tools"
         );
+        // Assert: the row stays copyable but is not a focus target, so
+        // opening a session never highlights it as selected text.
+        assert!(f.ui.meta_row.is_selectable());
+        assert!(!f.ui.meta_row.can_focus());
 
         // Assert: prompt heading with image count, thinking fold, one run
         // fold with three call folds, pinned error rows, final answer.
