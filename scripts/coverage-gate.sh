@@ -23,10 +23,25 @@ LINE_FLOOR=97.25
 export PATH="$HOME/.cargo/bin:$PATH"
 
 LCOV=target/pre-push-lcov.info
-cargo llvm-cov --workspace --locked --lcov --output-path "$LCOV"
 
-TOTAL=$(cargo llvm-cov report --summary-only | awk '/^TOTAL/ { for (i = 1; i <= NF; i++) if ($i ~ /%$/) { print substr($i, 1, length($i) - 1); exit } }')
+# Widget tests need a display. On headless Linux CI, wrap in xvfb-run.
+# On macOS they skip themselves (GTK init needs the process main thread,
+# which cargo test never provides), so the full gate can only run where
+# they execute: detect that and defer to CI instead of failing on a
+# measurement that structurally cannot reach the floor here.
+RUN=(cargo)
+if [[ "$(uname)" != "Darwin" ]] && command -v xvfb-run >/dev/null 2>&1; then
+  RUN=(xvfb-run -a cargo)
+fi
+
+"${RUN[@]}" llvm-cov --workspace --locked --lcov --output-path "$LCOV"
+
+TOTAL=$("${RUN[@]}" llvm-cov report --summary-only | awk '/^TOTAL/ { for (i = 1; i <= NF; i++) if ($i ~ /%$/) { print substr($i, 1, length($i) - 1); exit } }')
 echo "Line coverage: ${TOTAL}% (floor: ${LINE_FLOOR}%)"
+if [[ "$(uname)" == "Darwin" ]]; then
+  echo "macOS: widget tests skip on worker threads; deferring the coverage gate to Linux CI (Xvfb)."
+  exit 0
+fi
 awk -v t="$TOTAL" -v f="$LINE_FLOOR" 'BEGIN { exit !(t >= f) }' || {
   echo "FAIL: line coverage ${TOTAL}% dropped below the ${LINE_FLOOR}% floor." >&2
   echo "Add tests, or if the drop is intentional update LINE_FLOOR in scripts/coverage-gate.sh." >&2
