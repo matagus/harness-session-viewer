@@ -1,11 +1,15 @@
 [package]
 name = "rappel"
-description = "Minimal GTK app to search Pi Coding Agent sessions and read the model's replies"
+description = "Rappel: a minimal GTK app to search your coding agent's sessions and read the model's replies"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
-publish = false
+repository = "https://github.com/matagus/rappel"
+homepage = "https://github.com/matagus/rappel"
+readme = "README.md"
+keywords = ["pi", "sessions", "gtk", "agent", "viewer"]
+categories = ["gui", "development-tools"]
 
 [dependencies]
 gtk4 = { version = "0.11.5", features = ["v4_10"] }

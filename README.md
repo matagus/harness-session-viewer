@@ -45,15 +45,36 @@ harnesses are coming.
   the system accent colour (`NSColor.controlAccentColor`), so there is
   nothing to pick up until upstream exposes it.
 
-## Run (macOS)
+## Install
+
+Rappel is a GUI app, so it needs GTK4 and libadwaita system libraries
+before `cargo install` can build it.
+
+On macOS:
 
 ```sh
 brew install gtk4 libadwaita pkgconf
-cargo run --release
+cargo install rappel
+rappel
 ```
 
-Dependencies: [Homebrew](https://brew.sh), [Rust](https://rustup.rs), and
+On Debian/Ubuntu:
+
+```sh
+sudo apt install libgtk-4-dev libadwaita-1-dev pkgconf
+cargo install rappel
+```
+
+Dependencies: [Rust](https://rustup.rs) 1.92+ and
 [pkgconf](https://github.com/pkgconf/pkgconf).
+
+## Develop
+
+```sh
+git clone https://github.com/matagus/rappel
+cd rappel
+cargo run --release
+```
 
 Pi sessions are read from `~/.pi/agent/sessions` (or
 `$PI_CODING_AGENT_DIR/sessions`).
