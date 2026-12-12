@@ -112,7 +112,7 @@ mod macos {
     unsafe extern "C" {
         /// Installs KVO observers on the shared NSUserDefaultsController;
         /// `callback` runs on the main thread whenever either value changes.
-        fn hsv_observe_accessibility(
+        fn rappel_observe_accessibility(
             callback: extern "C" fn(*mut std::ffi::c_void),
             data: *mut std::ffi::c_void,
         );
@@ -129,7 +129,7 @@ mod macos {
         // SAFETY: `data` is a leaked Box holding a GObject reference; the
         // callback only ever runs on the main thread, where GTK objects
         // may be touched, and borrows the box without freeing it.
-        unsafe { hsv_observe_accessibility(on_change, data) };
+        unsafe { rappel_observe_accessibility(on_change, data) };
     }
 
     #[cfg(target_os = "macos")]

@@ -1,7 +1,7 @@
 //! Turning a session's events into display items: turns headed by the user
 //! prompt, runs of tool calls folded into one summary line, thinking kept
 //! aside. The window renders these; the grouping rules live here.
-use harness_session_viewer::sessions::{self, Event, Metadata, ToolCall};
+use rappel::sessions::{self, Event, Metadata, ToolCall};
 
 use crate::prefs::Filters;
 
@@ -200,7 +200,7 @@ pub fn call_label(call: &Call) -> String {
 
 /// Distinct tool names used in a session, sorted, for the filter popover.
 pub fn tool_names(items: &[Item]) -> Vec<String> {
-    harness_session_viewer::distinct_sorted(
+    rappel::distinct_sorted(
         items
             .iter()
             .filter_map(|i| match i {
@@ -710,7 +710,7 @@ mod tests {
             replies: 5,
             tool_calls: 12,
             duration_ms: Some(125_000),
-            tokens: Some(harness_session_viewer::sessions::Tokens {
+            tokens: Some(rappel::sessions::Tokens {
                 input: 18_470,
                 output: 124,
                 cache_read: 1_000,
@@ -744,7 +744,7 @@ mod tests {
     fn metadata_label_shows_tokens_without_cost_when_unpriced() {
         // Arrange: usage logged but the model has no price (cost absent).
         let meta = Metadata {
-            tokens: Some(harness_session_viewer::sessions::Tokens {
+            tokens: Some(rappel::sessions::Tokens {
                 input: 999,
                 output: 1,
                 ..Default::default()
