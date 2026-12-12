@@ -168,12 +168,16 @@ pub fn present(app: &adw::Application) {
     if let Some(project) = last.filter(|_| known) {
         ui.show_project_sessions(&project);
     }
-    // The lists are filled before the window's first frame; on the macOS
-    // backend that first paint can otherwise stay blank until an input
-    // event forces a redraw. Queue one explicitly once everything is up,
-    // and again after the first frame lands.
-    ui.split.queue_draw();
-    let window = shell.window.clone();
+    queue_first_paint(&ui.split, &shell.window);
+}
+
+/// The lists are filled before the window's first frame; on the macOS
+/// backend that first paint can otherwise stay blank until an input
+/// event forces a redraw. Queue one explicitly once everything is up,
+/// and again after the first frame lands.
+fn queue_first_paint(split: &gtk::Paned, window: &adw::ApplicationWindow) {
+    split.queue_draw();
+    let window = window.clone();
     gtk4::glib::idle_add_local_once(move || {
         window.queue_draw();
     });
@@ -511,28 +515,7 @@ impl Ui {
         // Compute the new rows without holding the state borrow: removing
         // rows emits row-selected synchronously, and its handler reads
         // the state too.
-        let (shown, kinds) = {
-            let state = self.state.borrow();
-            let shown: Vec<usize> = state
-                .all
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.matches(&query))
-                .map(|(i, _)| i)
-                .collect();
-            let mut kinds = Vec::new();
-            if searching {
-                kinds.push(RowKind::AllResults);
-                kinds.extend(shown.iter().map(|&i| RowKind::Session(i)));
-            } else {
-                kinds.extend(
-                    sessions::project_summaries(&state.all)
-                        .into_iter()
-                        .map(|s| RowKind::Project(s.cwd)),
-                );
-            }
-            (shown, kinds)
-        };
+        let (shown, kinds) = self.sidebar_rows(&query, searching);
         // Suppress the row-selected dispatch while the list is rebuilt:
         // removals and appends fire selection notifications that must not
         // navigate (or re-borrow the state mid-rebuild).
@@ -540,18 +523,7 @@ impl Ui {
         while let Some(row) = self.list.row_at_index(0) {
             self.list.remove(&row);
         }
-        if searching {
-            self.list.append(&all_results_row(shown.len()));
-            let state = self.state.borrow();
-            for &i in &shown {
-                self.list.append(&session_row(&state.all[i], true));
-            }
-        } else {
-            let state = self.state.borrow();
-            for summary in sessions::project_summaries(&state.all) {
-                self.list.append(&project_row(&summary));
-            }
-        }
+        self.append_sidebar_rows(&shown, searching);
         {
             let mut state = self.state.borrow_mut();
             state.shown = shown;
@@ -560,6 +532,46 @@ impl Ui {
         }
         self.refresh_main_list();
         self.sync_sidebar_selection();
+    }
+
+    /// The sidebar's next contents: matching sessions under an
+    /// All-results header while searching, project rows otherwise.
+    fn sidebar_rows(&self, query: &str, searching: bool) -> (Vec<usize>, Vec<RowKind>) {
+        let state = self.state.borrow();
+        let shown: Vec<usize> = state
+            .all
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.matches(query))
+            .map(|(i, _)| i)
+            .collect();
+        let mut kinds = Vec::new();
+        if searching {
+            kinds.push(RowKind::AllResults);
+            kinds.extend(shown.iter().map(|&i| RowKind::Session(i)));
+        } else {
+            kinds.extend(
+                sessions::project_summaries(&state.all)
+                    .into_iter()
+                    .map(|s| RowKind::Project(s.cwd)),
+            );
+        }
+        (shown, kinds)
+    }
+
+    /// Appends the computed sidebar rows (the list is already empty).
+    fn append_sidebar_rows(&self, shown: &[usize], searching: bool) {
+        let state = self.state.borrow();
+        if searching {
+            self.list.append(&all_results_row(shown.len()));
+            for &i in shown {
+                self.list.append(&session_row(&state.all[i], true));
+            }
+        } else {
+            for summary in sessions::project_summaries(&state.all) {
+                self.list.append(&project_row(&summary));
+            }
+        }
     }
 
     /// Highlights the project whose sessions the main pane is showing.
@@ -721,11 +733,7 @@ impl Ui {
     fn show_session(&self, index: usize) {
         {
             let mut state = self.state.borrow_mut();
-            state.reader_origin = match &state.view {
-                View::Sessions { project } => Some(project.clone()),
-                View::AllResults => None,
-                _ => state.reader_origin.clone(),
-            };
+            state.reader_origin = origin_for(&state.view, state.reader_origin.clone());
             state.view = View::Reader;
             state.current = Some(index);
         }
@@ -1178,6 +1186,16 @@ fn shift_indices(list: &mut Vec<usize>, pos: usize) {
     }
 }
 
+/// Where Back from the reader should land: the project whose sessions
+/// were open, None for All results, unchanged otherwise.
+fn origin_for(view: &View, previous: Option<String>) -> Option<String> {
+    match view {
+        View::Sessions { project } => Some(project.clone()),
+        View::AllResults => None,
+        _ => previous,
+    }
+}
+
 /// The last path component — a project's display name.
 fn basename(cwd: &str) -> String {
     cwd.rsplit('/')
@@ -1262,14 +1280,8 @@ fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxR
         .lines(2)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
-    let date = session.timestamp.get(..10).unwrap_or(&session.timestamp);
-    let caption_text = if with_project {
-        format!("{date} · {}", basename(&session.cwd))
-    } else {
-        date.to_string()
-    };
     let caption = gtk::Label::builder()
-        .label(caption_text)
+        .label(session_caption(session, with_project))
         .xalign(0.0)
         .css_classes(["dim-label", "caption"])
         .build();
@@ -1284,6 +1296,17 @@ fn session_row(session: &sessions::Session, with_project: bool) -> gtk::ListBoxR
     row_box.append(&label);
     row_box.append(&caption);
     gtk::ListBoxRow::builder().child(&row_box).build()
+}
+
+/// A session row's caption: the date, plus the project basename when the
+/// list spans projects.
+fn session_caption(session: &sessions::Session, with_project: bool) -> String {
+    let date = session.timestamp.get(..10).unwrap_or(&session.timestamp);
+    if with_project {
+        format!("{date} · {}", basename(&session.cwd))
+    } else {
+        date.to_string()
+    }
 }
 
 /// Wires the per-tool checkboxes to the hidden-tools filter. Called after
