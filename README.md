@@ -1,8 +1,10 @@
-# Harness Session Viewer
+# Rappel
 
-[![CI](https://github.com/matagus/harness-session-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/matagus/harness-session-viewer/actions/workflows/ci.yml)
-[![Security audit](https://github.com/matagus/harness-session-viewer/actions/workflows/audit.yml/badge.svg)](https://github.com/matagus/harness-session-viewer/actions/workflows/audit.yml)
-[![Release](https://img.shields.io/github/v/release/matagus/harness-session-viewer?sort=semver)](https://github.com/matagus/harness-session-viewer/releases)
+*Retrace every climb your agent made.*
+
+[![CI](https://github.com/matagus/rappel/actions/workflows/ci.yml/badge.svg)](https://github.com/matagus/rappel/actions/workflows/ci.yml)
+[![Security audit](https://github.com/matagus/rappel/actions/workflows/audit.yml/badge.svg)](https://github.com/matagus/rappel/actions/workflows/audit.yml)
+[![Release](https://img.shields.io/github/v/release/matagus/rappel?sort=semver)](https://github.com/matagus/rappel/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](Cargo.toml)
 [![Rust 1.92+](https://img.shields.io/badge/rust-1.92%2B-orange.svg)](https://www.rust-lang.org)
 

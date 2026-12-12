@@ -19,7 +19,7 @@ impl Shell {
     pub fn new(app: &adw::Application, content: &impl IsA<gtk::Widget>) -> Rc<Self> {
         let window = adw::ApplicationWindow::builder()
             .application(app)
-            .title("Session Viewer")
+            .title("Rappel")
             .default_width(1000)
             .default_height(700)
             .width_request(360)
@@ -41,7 +41,7 @@ mod tests {
             // Arrange: one application for this test.
             adw::init().expect("libadwaita init");
             let app = adw::Application::builder()
-                .application_id("io.github.matagus.HarnessSessionViewer.shell-tests")
+                .application_id("io.github.matagus.Rappel.shell-tests")
                 .build();
             let content = gtk::Label::new(Some("content"));
 
@@ -50,7 +50,7 @@ mod tests {
 
             // Assert: the window belongs to the app and shows the content.
             assert_eq!(shell.window.application().as_ref(), Some(app.upcast_ref()));
-            assert_eq!(shell.window.title().as_deref(), Some("Session Viewer"));
+            assert_eq!(shell.window.title().as_deref(), Some("Rappel"));
             assert_eq!(
                 shell.window.content().and_downcast::<gtk::Label>(),
                 Some(content)

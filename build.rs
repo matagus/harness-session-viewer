@@ -7,7 +7,7 @@ fn main() {
         cc::Build::new()
             .file("src/macos_accessibility.m")
             .flag("-fobjc-arc")
-            .compile("hsv_macos_accessibility");
+            .compile("rappel_macos_accessibility");
         println!("cargo:rustc-link-lib=framework=AppKit");
     }
 }

@@ -1,5 +1,5 @@
 [package]
-name = "harness-session-viewer"
+name = "rappel"
 description = "Minimal GTK app to search Pi Coding Agent sessions and read the model's replies"
 version = "0.1.0"
 edition = "2024"

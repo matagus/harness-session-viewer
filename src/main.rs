@@ -1,4 +1,4 @@
-//! Harness Session Viewer: search Pi Coding Agent sessions, read the replies.
+//! Rappel: search Pi Coding Agent sessions, read the replies.
 
 mod appearance;
 mod prefs;
@@ -15,7 +15,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 
 /// The application ID.
-const APP_ID: &str = "io.github.matagus.HarnessSessionViewer";
+const APP_ID: &str = "io.github.matagus.Rappel";
 
 fn main() -> glib::ExitCode {
     workaround_macos_dialog_flicker();

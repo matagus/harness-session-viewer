@@ -21,7 +21,7 @@
 }
 @end
 
-void hsv_observe_accessibility(void (*callback)(void *), void *data) {
+void rappel_observe_accessibility(void (*callback)(void *), void *data) {
   static HSVAccessibilityObserver *observer;
   static dispatch_once_t once;
   dispatch_once(&once, ^{

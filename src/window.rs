@@ -8,7 +8,7 @@ use gtk4::gio;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
-use harness_session_viewer::{markdown_view, paths, sessions};
+use rappel::{markdown_view, paths, sessions};
 
 use crate::appearance;
 use crate::prefs::{self, Filters};
@@ -335,7 +335,7 @@ fn build_ui(all: Vec<sessions::Session>) -> Ui {
     content_stack.add_named(&main_scroll, Some("sessions"));
     content_stack.add_named(&reader_scroll, Some("reader"));
 
-    let title = adw::WindowTitle::new("Session Viewer", "");
+    let title = adw::WindowTitle::new("Rappel", "");
     let content_header = adw::HeaderBar::new();
     content_header.set_title_widget(Some(&title));
 
@@ -650,7 +650,7 @@ impl Ui {
         prefs::save_nav(&prefs::Nav { last_project: None });
         self.clear_jumps();
         self.content_stack.set_visible_child_name("empty");
-        self.title.set_title("Session Viewer");
+        self.title.set_title("Rappel");
         self.title.set_subtitle("");
         self.sync_view_widgets();
         self.refresh_list();
@@ -1708,7 +1708,7 @@ mod ui_tests {
         let ui = Rc::new(build_ui(all));
         *ui.weak_self.borrow_mut() = Some(Rc::downgrade(&ui));
         let app = adw::Application::builder()
-            .application_id("io.github.matagus.HarnessSessionViewer.ui-tests")
+            .application_id("io.github.matagus.Rappel.ui-tests")
             .build();
         // Registering emits startup, which GTK requires before windows.
         app.register(None::<&gio::Cancellable>)
@@ -2656,7 +2656,7 @@ mod ui_tests {
     #[test]
     #[cfg_attr(
         target_os = "linux",
-        ignore = "flaky under headless Xvfb; see https://github.com/matagus/harness-session-viewer/issues/43"
+        ignore = "flaky under headless Xvfb; see https://github.com/matagus/rappel/issues/43"
     )]
     fn startup_restores_the_last_project_when_it_still_exists() {
         with_gtk(|| {
@@ -2679,7 +2679,7 @@ mod ui_tests {
                 last_project: Some("/somewhere".into()),
             });
             let app = adw::Application::builder()
-                .application_id("io.github.matagus.HarnessSessionViewer.nav-restore-tests")
+                .application_id("io.github.matagus.Rappel.nav-restore-tests")
                 .build();
             app.register(None::<&gio::Cancellable>)
                 .expect("register app");
@@ -2800,7 +2800,7 @@ mod ui_tests {
             let _agent = EnvVar::set("PI_CODING_AGENT_DIR", dir.path().join("agent"));
             let _config = EnvVar::set("XDG_CONFIG_HOME", dir.path().join("config"));
             let app = adw::Application::builder()
-                .application_id("io.github.matagus.HarnessSessionViewer.present-tests")
+                .application_id("io.github.matagus.Rappel.present-tests")
                 .build();
             app.register(None::<&gio::Cancellable>)
                 .expect("register app");

@@ -34,17 +34,53 @@ impl Default for Filters {
     }
 }
 
-/// Where the preferences live: `$XDG_CONFIG_HOME/harness-session-viewer`,
-/// falling back to `~/.config/harness-session-viewer`.
+/// Where the preferences live: `$XDG_CONFIG_HOME/rappel`,
+/// falling back to `~/.config/rappel`.
 fn dir() -> Option<PathBuf> {
+    if let Some(base) = std::env::var_os("XDG_CONFIG_HOME") {
+        return Some(PathBuf::from(base).join("rappel"));
+    }
+    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/rappel"))
+}
+
+/// The pre-rename config dir (`harness-session-viewer`), used only to
+/// migrate existing prefs/nav files into `dir()` once.
+fn legacy_dir() -> Option<PathBuf> {
     if let Some(base) = std::env::var_os("XDG_CONFIG_HOME") {
         return Some(PathBuf::from(base).join("harness-session-viewer"));
     }
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/harness-session-viewer"))
 }
 
+/// One-time migration from the old app name: copy `prefs.json` and
+/// `nav.json` over when the new file does not exist yet, then remove
+/// the legacy files. Best-effort, like every other prefs operation.
+fn migrate_legacy() {
+    let (Some(old), Some(new)) = (legacy_dir(), dir()) else {
+        return;
+    };
+    if !old.is_dir() {
+        return;
+    }
+    for name in ["prefs.json", "nav.json"] {
+        let from = old.join(name);
+        let to = new.join(name);
+        if from.is_file() && !to.exists() {
+            let _ = fs::create_dir_all(&new);
+            if fs::copy(&from, &to).is_err() {
+                continue;
+            }
+        }
+        if from.is_file() && to.is_file() {
+            let _ = fs::remove_file(&from);
+        }
+    }
+    let _ = fs::remove_dir(&old); // only succeeds when empty
+}
+
 /// Reads the saved filters, or the defaults when nothing is saved yet.
 pub fn load() -> Filters {
+    migrate_legacy();
     let Some(path) = dir().map(|d| d.join("prefs.json")) else {
         return Filters::default();
     };
@@ -87,6 +123,7 @@ impl Nav {
 /// Reads the saved navigation context, or the default when nothing is
 /// saved yet.
 pub fn load_nav() -> Nav {
+    migrate_legacy();
     let Some(path) = dir().map(|d| d.join("nav.json")) else {
         return Nav::default();
     };
@@ -153,11 +190,7 @@ mod tests {
         let back = load();
 
         // Assert
-        assert!(
-            dir.path()
-                .join("harness-session-viewer/prefs.json")
-                .exists()
-        );
+        assert!(dir.path().join("rappel/prefs.json").exists());
         assert_eq!(back, f);
     }
 
@@ -175,13 +208,60 @@ mod tests {
         assert!(!fresh.tools);
 
         // Arrange: corrupt JSON on disk.
-        dir.write("harness-session-viewer/prefs.json", "{not json");
+        dir.write("rappel/prefs.json", "{not json");
 
         // Act
         let corrupt = load();
 
         // Assert: defaults, not a panic.
         assert!(corrupt.prompts && !corrupt.tools);
+    }
+
+    #[test]
+    fn legacy_config_files_migrate_to_the_new_name_once() {
+        // Arrange: only the pre-rename dir exists, with both files.
+        let dir = TempDir::new();
+        let _lock = env_guard();
+        let _xdg = EnvVar::set("XDG_CONFIG_HOME", dir.path());
+        dir.write("harness-session-viewer/prefs.json", "{\"tools\":true}");
+        dir.write(
+            "harness-session-viewer/nav.json",
+            "{\"last_project\":\"/work/api\"}",
+        );
+
+        // Act
+        let f = load();
+        let nav = load_nav();
+
+        // Assert: values carried over into the new dir.
+        assert!(f.tools);
+        assert_eq!(nav.last_project.as_deref(), Some("/work/api"));
+        assert!(dir.path().join("rappel/prefs.json").exists());
+        assert!(dir.path().join("rappel/nav.json").exists());
+        // Legacy dir is gone; a second load still works.
+        assert!(!dir.path().join("harness-session-viewer").exists());
+        assert!(load().tools);
+    }
+
+    #[test]
+    fn migration_never_overwrites_existing_new_files() {
+        // Arrange: both dirs exist; the new file wins.
+        let dir = TempDir::new();
+        let _lock = env_guard();
+        let _xdg = EnvVar::set("XDG_CONFIG_HOME", dir.path());
+        dir.write("harness-session-viewer/prefs.json", "{\"tools\":true}");
+        dir.write("rappel/prefs.json", "{\"thinking\":true}");
+
+        // Act
+        let f = load();
+
+        // Assert: new value kept, legacy file cleaned up.
+        assert!(f.thinking && !f.tools);
+        assert!(
+            !dir.path()
+                .join("harness-session-viewer/prefs.json")
+                .exists()
+        );
     }
 
     #[test]
@@ -239,11 +319,11 @@ mod tests {
         save_nav(&nav);
 
         // Assert
-        assert!(dir.path().join("harness-session-viewer/nav.json").exists());
+        assert!(dir.path().join("rappel/nav.json").exists());
         assert_eq!(load_nav(), nav);
 
         // Arrange: corrupt JSON on disk.
-        dir.write("harness-session-viewer/nav.json", "{not json");
+        dir.write("rappel/nav.json", "{not json");
 
         // Act & Assert: defaults, not a panic.
         assert_eq!(load_nav(), Nav::default());
@@ -263,10 +343,7 @@ mod tests {
         let xdg_dir = dir();
 
         // Assert
-        assert_eq!(
-            xdg_dir,
-            Some(PathBuf::from("/xdg-base/harness-session-viewer"))
-        );
+        assert_eq!(xdg_dir, Some(PathBuf::from("/xdg-base/rappel")));
 
         // Arrange: no XDG, HOME fallback.
         let _xdg = EnvVar::unset("XDG_CONFIG_HOME");
@@ -276,10 +353,7 @@ mod tests {
         let home_dir = dir();
 
         // Assert
-        assert_eq!(
-            home_dir,
-            Some(PathBuf::from("/home/me/.config/harness-session-viewer"))
-        );
+        assert_eq!(home_dir, Some(PathBuf::from("/home/me/.config/rappel")));
 
         // Arrange: neither variable set.
         let _home = EnvVar::unset("HOME");
