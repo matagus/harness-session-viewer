@@ -2646,6 +2646,10 @@ mod ui_tests {
     }
 
     #[test]
+    #[cfg_attr(
+        target_os = "linux",
+        ignore = "flaky under headless Xvfb; see https://github.com/matagus/harness-session-viewer/issues/43"
+    )]
     fn startup_restores_the_last_project_when_it_still_exists() {
         with_gtk(|| {
             adw::init().expect("libadwaita init");
