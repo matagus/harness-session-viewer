@@ -3,6 +3,106 @@
   "version": "0.11.0",
   "entries": [
     {
+      "file": "./build.rs",
+      "function": "main",
+      "line": 4,
+      "cyclomatic": 2.0,
+      "coverage": null,
+      "crap": 6.0
+    },
+    {
+      "file": "./src/appearance.rs",
+      "function": "apply",
+      "line": 43,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./src/appearance.rs",
+      "function": "apply_contrast",
+      "line": 51,
+      "cyclomatic": 2.0,
+      "coverage": 100.0,
+      "crap": 2.0
+    },
+    {
+      "file": "./src/appearance.rs",
+      "function": "defaults_read",
+      "line": 95,
+      "cyclomatic": 2.0,
+      "coverage": 66.66666666666666,
+      "crap": 2.1481481481481484,
+      "uncovered": [
+        {
+          "start": 100,
+          "end": 102
+        }
+      ]
+    },
+    {
+      "file": "./src/appearance.rs",
+      "function": "follow",
+      "line": 63,
+      "cyclomatic": 1.0,
+      "coverage": 92.85714285714286,
+      "crap": 1.0003644314868805,
+      "uncovered": [
+        {
+          "start": 77,
+          "end": 77
+        }
+      ]
+    },
+    {
+      "file": "./src/appearance.rs",
+      "function": "observe",
+      "line": 125,
+      "cyclomatic": 1.0,
+      "coverage": null,
+      "crap": 2.0
+    },
+    {
+      "file": "./src/appearance.rs",
+      "function": "on_change",
+      "line": 136,
+      "cyclomatic": 1.0,
+      "coverage": null,
+      "crap": 2.0
+    },
+    {
+      "file": "./src/appearance.rs",
+      "function": "parse_bool",
+      "line": 107,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./src/appearance.rs",
+      "function": "query",
+      "line": 23,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./src/appearance.rs",
+      "function": "read_bool",
+      "line": 32,
+      "cyclomatic": 2.0,
+      "coverage": 100.0,
+      "crap": 2.0
+    },
+    {
+      "file": "./src/appearance.rs",
+      "function": "universal_access",
+      "line": 90,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
       "file": "./src/file_paths.rs",
       "function": "mentions",
       "line": 19,
@@ -69,28 +169,28 @@
     {
       "file": "./src/main.rs",
       "function": "main",
-      "line": 19,
+      "line": 20,
       "cyclomatic": 1.0,
       "coverage": 0.0,
       "crap": 2.0,
       "uncovered": [
         {
-          "start": 19,
-          "end": 24
+          "start": 20,
+          "end": 25
         }
       ]
     },
     {
       "file": "./src/main.rs",
       "function": "workaround_macos_dialog_flicker",
-      "line": 30,
+      "line": 31,
       "cyclomatic": 3.0,
       "coverage": 77.77777777777779,
       "crap": 3.0987654320987654,
       "uncovered": [
         {
-          "start": 37,
-          "end": 39
+          "start": 38,
+          "end": 40
         }
       ]
     },
@@ -901,39 +1001,39 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::add_jump",
-      "line": 865,
+      "line": 876,
       "cyclomatic": 2.0,
       "coverage": 94.73684210526315,
       "crap": 2.0005831753899987,
       "uncovered": [
         {
-          "start": 881,
-          "end": 881
+          "start": 892,
+          "end": 892
         }
       ]
     },
     {
       "file": "./src/window.rs",
       "function": "Ui::after_delete",
-      "line": 790,
+      "line": 801,
       "cyclomatic": 7.0,
       "coverage": 71.42857142857143,
       "crap": 8.142857142857142,
       "uncovered": [
         {
-          "start": 799,
-          "end": 799
+          "start": 810,
+          "end": 810
         },
         {
-          "start": 802,
-          "end": 805
+          "start": 813,
+          "end": 816
         }
       ]
     },
     {
       "file": "./src/window.rs",
       "function": "Ui::append_empty_notice",
-      "line": 952,
+      "line": 963,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -941,7 +1041,7 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::append_item",
-      "line": 962,
+      "line": 973,
       "cyclomatic": 5.0,
       "coverage": 100.0,
       "crap": 5.0
@@ -949,35 +1049,35 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::clear_jumps",
-      "line": 854,
+      "line": 865,
       "cyclomatic": 3.0,
       "coverage": 87.5,
       "crap": 3.017578125,
       "uncovered": [
         {
-          "start": 861,
-          "end": 861
+          "start": 872,
+          "end": 872
         }
       ]
     },
     {
       "file": "./src/window.rs",
       "function": "Ui::confirm_delete",
-      "line": 727,
+      "line": 738,
       "cyclomatic": 1.0,
       "coverage": 98.0392156862745,
       "crap": 1.0000075385786764,
       "uncovered": [
         {
-          "start": 758,
-          "end": 758
+          "start": 769,
+          "end": 769
         }
       ]
     },
     {
       "file": "./src/window.rs",
       "function": "Ui::go_back",
-      "line": 693,
+      "line": 704,
       "cyclomatic": 6.0,
       "coverage": 100.0,
       "crap": 6.0
@@ -985,7 +1085,7 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::rebuild_tool_checks",
-      "line": 836,
+      "line": 847,
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
@@ -993,7 +1093,7 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::refresh_list",
-      "line": 497,
+      "line": 508,
       "cyclomatic": 6.0,
       "coverage": 100.0,
       "crap": 6.0
@@ -1001,7 +1101,7 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::refresh_main_list",
-      "line": 580,
+      "line": 591,
       "cyclomatic": 6.0,
       "coverage": 100.0,
       "crap": 6.0
@@ -1009,7 +1109,7 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::render_reader",
-      "line": 810,
+      "line": 821,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -1017,7 +1117,7 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::render_transcript",
-      "line": 916,
+      "line": 927,
       "cyclomatic": 5.0,
       "coverage": 100.0,
       "crap": 5.0
@@ -1025,35 +1125,35 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::scroll_to",
-      "line": 886,
+      "line": 897,
       "cyclomatic": 1.0,
       "coverage": 85.71428571428571,
       "crap": 1.0029154518950438,
       "uncovered": [
         {
-          "start": 888,
-          "end": 888
+          "start": 899,
+          "end": 899
         }
       ]
     },
     {
       "file": "./src/window.rs",
       "function": "Ui::set_folds_expanded",
-      "line": 897,
+      "line": 908,
       "cyclomatic": 4.0,
       "coverage": 93.33333333333333,
       "crap": 4.004740740740741,
       "uncovered": [
         {
-          "start": 905,
-          "end": 905
+          "start": 916,
+          "end": 916
         }
       ]
     },
     {
       "file": "./src/window.rs",
       "function": "Ui::show_all_results",
-      "line": 650,
+      "line": 661,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1061,7 +1161,7 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::show_project_sessions",
-      "line": 628,
+      "line": 639,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1069,7 +1169,7 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::show_projects",
-      "line": 608,
+      "line": 619,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1077,7 +1177,7 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::show_session",
-      "line": 710,
+      "line": 721,
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
@@ -1085,7 +1185,7 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::sync_sidebar_selection",
-      "line": 557,
+      "line": 568,
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
@@ -1093,7 +1193,7 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::sync_tool_checks",
-      "line": 942,
+      "line": 953,
       "cyclomatic": 3.0,
       "coverage": 100.0,
       "crap": 3.0
@@ -1101,7 +1201,7 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::sync_view_widgets",
-      "line": 683,
+      "line": 694,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1109,21 +1209,21 @@
     {
       "file": "./src/window.rs",
       "function": "Ui::update_sessions_subtitle",
-      "line": 667,
+      "line": 678,
       "cyclomatic": 5.0,
       "coverage": 90.0,
       "crap": 5.025,
       "uncovered": [
         {
-          "start": 676,
-          "end": 676
+          "start": 687,
+          "end": 687
         }
       ]
     },
     {
       "file": "./src/window.rs",
       "function": "all_results_row",
-      "line": 1226,
+      "line": 1237,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1131,7 +1231,7 @@
     {
       "file": "./src/window.rs",
       "function": "basename",
-      "line": 1171,
+      "line": 1182,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1139,7 +1239,7 @@
     {
       "file": "./src/window.rs",
       "function": "build_chips",
-      "line": 406,
+      "line": 417,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -1147,7 +1247,7 @@
     {
       "file": "./src/window.rs",
       "function": "build_reader",
-      "line": 264,
+      "line": 275,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1155,7 +1255,7 @@
     {
       "file": "./src/window.rs",
       "function": "build_sessions_view",
-      "line": 245,
+      "line": 256,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1163,7 +1263,7 @@
     {
       "file": "./src/window.rs",
       "function": "build_sidebar",
-      "line": 183,
+      "line": 194,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1171,7 +1271,7 @@
     {
       "file": "./src/window.rs",
       "function": "build_ui",
-      "line": 295,
+      "line": 306,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1179,7 +1279,7 @@
     {
       "file": "./src/window.rs",
       "function": "call_widget",
-      "line": 1075,
+      "line": 1086,
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
@@ -1187,21 +1287,21 @@
     {
       "file": "./src/window.rs",
       "function": "check_labels",
-      "line": 984,
+      "line": 995,
       "cyclomatic": 3.0,
       "coverage": 90.0,
       "crap": 3.009,
       "uncovered": [
         {
-          "start": 990,
-          "end": 990
+          "start": 1001,
+          "end": 1001
         }
       ]
     },
     {
       "file": "./src/window.rs",
       "function": "chip",
-      "line": 485,
+      "line": 496,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1209,29 +1309,29 @@
     {
       "file": "./src/window.rs",
       "function": "connect_sidebar",
-      "line": 1323,
+      "line": 1334,
       "cyclomatic": 2.0,
       "coverage": 86.36363636363636,
       "crap": 2.010142749812171,
       "uncovered": [
         {
-          "start": 1344,
-          "end": 1347
+          "start": 1355,
+          "end": 1358
         },
         {
-          "start": 1359,
-          "end": 1359
+          "start": 1370,
+          "end": 1370
         },
         {
-          "start": 1369,
-          "end": 1369
+          "start": 1380,
+          "end": 1380
         }
       ]
     },
     {
       "file": "./src/window.rs",
       "function": "connect_signals",
-      "line": 1303,
+      "line": 1314,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1239,61 +1339,61 @@
     {
       "file": "./src/window.rs",
       "function": "connect_signals_rest",
-      "line": 1379,
+      "line": 1390,
       "cyclomatic": 2.0,
       "coverage": 94.28571428571428,
       "crap": 2.000746355685131,
       "uncovered": [
         {
-          "start": 1400,
-          "end": 1400
+          "start": 1411,
+          "end": 1411
         },
         {
-          "start": 1420,
-          "end": 1420
+          "start": 1431,
+          "end": 1431
         },
         {
-          "start": 1465,
-          "end": 1466
+          "start": 1476,
+          "end": 1477
         }
       ]
     },
     {
       "file": "./src/window.rs",
       "function": "connect_tool_checks",
-      "line": 1280,
+      "line": 1291,
       "cyclomatic": 3.0,
       "coverage": 89.47368421052632,
       "crap": 3.010497157019974,
       "uncovered": [
         {
-          "start": 1293,
-          "end": 1293
+          "start": 1304,
+          "end": 1304
         },
         {
-          "start": 1298,
-          "end": 1298
+          "start": 1309,
+          "end": 1309
         }
       ]
     },
     {
       "file": "./src/window.rs",
       "function": "error_row",
-      "line": 1127,
+      "line": 1138,
       "cyclomatic": 3.0,
       "coverage": 93.33333333333333,
       "crap": 3.002666666666667,
       "uncovered": [
         {
-          "start": 1131,
-          "end": 1131
+          "start": 1142,
+          "end": 1142
         }
       ]
     },
     {
       "file": "./src/window.rs",
       "function": "install_css",
-      "line": 171,
+      "line": 182,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1301,7 +1401,7 @@
     {
       "file": "./src/window.rs",
       "function": "item_rule",
-      "line": 997,
+      "line": 1008,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1309,7 +1409,7 @@
     {
       "file": "./src/window.rs",
       "function": "mono_label",
-      "line": 1147,
+      "line": 1158,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1317,7 +1417,7 @@
     {
       "file": "./src/window.rs",
       "function": "output_widget",
-      "line": 1096,
+      "line": 1107,
       "cyclomatic": 3.0,
       "coverage": 100.0,
       "crap": 3.0
@@ -1325,7 +1425,7 @@
     {
       "file": "./src/window.rs",
       "function": "present",
-      "line": 134,
+      "line": 141,
       "cyclomatic": 3.0,
       "coverage": 100.0,
       "crap": 3.0
@@ -1333,7 +1433,7 @@
     {
       "file": "./src/window.rs",
       "function": "project_row",
-      "line": 1182,
+      "line": 1193,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -1341,7 +1441,7 @@
     {
       "file": "./src/window.rs",
       "function": "prompt_widget",
-      "line": 1006,
+      "line": 1017,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -1349,7 +1449,7 @@
     {
       "file": "./src/window.rs",
       "function": "run_widget",
-      "line": 1042,
+      "line": 1053,
       "cyclomatic": 4.0,
       "coverage": 100.0,
       "crap": 4.0
@@ -1357,7 +1457,7 @@
     {
       "file": "./src/window.rs",
       "function": "session_row",
-      "line": 1246,
+      "line": 1257,
       "cyclomatic": 2.0,
       "coverage": 100.0,
       "crap": 2.0
@@ -1365,33 +1465,35 @@
     {
       "file": "./src/window.rs",
       "function": "shift_indices",
-      "line": 1161,
+      "line": 1172,
       "cyclomatic": 3.0,
       "coverage": 85.71428571428571,
       "crap": 3.0262390670553936,
       "uncovered": [
         {
-          "start": 1165,
-          "end": 1165
+          "start": 1176,
+          "end": 1176
         }
       ]
     },
     {
       "file": "./src/window.rs",
       "function": "thinking_widget",
-      "line": 1028,
+      "line": 1039,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
     }
   ],
   "diagnostics": {
-    "analyzed_files": 11,
-    "lcov_files": 11,
-    "matched_files": 11,
+    "analyzed_files": 13,
+    "lcov_files": 12,
+    "matched_files": 12,
     "source_only": {
-      "count": 0,
-      "examples": []
+      "count": 1,
+      "examples": [
+        "./build.rs"
+      ]
     },
     "lcov_only": {
       "count": 0,
