@@ -157,18 +157,22 @@ pub fn present(app: &adw::Application) {
     // reach the UI too, now and whenever they change.
     appearance::follow(&shell.window);
     connect_signals(&ui);
-    // Restore the last open project when it still exists in the store.
-    // The sidebar lists projects either way: the restored view only
-    // swaps the main pane, so the drill-down stays visible.
+    restore_last_project(&ui);
+    queue_first_paint(&ui.split, &shell.window);
+}
+
+/// Restore the last open project when it still exists in the store.
+/// The sidebar lists projects either way: the restored view only swaps
+/// the main pane, so the drill-down stays visible.
+fn restore_last_project(ui: &Ui) {
+    ui.show_projects();
     let last = prefs::load_nav().last_project;
     let known = last
         .as_ref()
         .is_some_and(|p| ui.state.borrow().all.iter().any(|s| &s.cwd == p));
-    ui.show_projects();
     if let Some(project) = last.filter(|_| known) {
         ui.show_project_sessions(&project);
     }
-    queue_first_paint(&ui.split, &shell.window);
 }
 
 /// The lists are filled before the window's first frame; on the macOS
